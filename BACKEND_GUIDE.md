@@ -20,6 +20,7 @@
 | GET | `/cart` | `getCart` | Bearer | 200 `CartResponse` | 401 `UNAUTHORIZED` |
 | PUT | `/cart/items/{productId}` | `setCartItem` | Bearer | 200 `CartResponse` | 400 `VALIDATION_FAILED`, 401, 404 `NOT_FOUND`, 409 `OUT_OF_STOCK` |
 | DELETE | `/cart/items/{productId}` | `removeCartItem` | Bearer | 200 `CartResponse` | 401 `UNAUTHORIZED` |
+| DELETE | `/cart/items?productId=…` | `removeCartItems` | Bearer | 200 `CartResponse` | 400 `VALIDATION_FAILED`, 401 `UNAUTHORIZED` |
 | GET | `/orders` | `listOrders` | Bearer | 200 `OrderPageResponse` | 401 `UNAUTHORIZED` |
 | POST | `/orders` | `createOrder` | Bearer, `Idempotency-Key` | 201 `OrderResponse`, 재전송이면 200 `OrderResponse` | 400, 401, 409 `CART_EMPTY` 또는 `OUT_OF_STOCK`, 422 `IDEMPOTENCY_KEY_REUSED` |
 | GET | `/orders/{orderId}` | `getOrder` | Bearer | 200 `OrderResponse` | 401, 404 `NOT_FOUND` |
@@ -219,9 +220,10 @@ Apple은 `localhost`와 `http` 주소를 받지 않는다. Apple 로그인은 `n
 - `CartItemResponse.maxQuantity`는 응답을 만들 때의 `min(stockQuantity, maxPerOrder)`다. 재고가 0이면 0이다. 장바구니 수량은 재고를 잡지 않으므로, 다른 주문이 재고를 가져가면 다음 응답에서 `maxQuantity`가 `quantity`보다 작아질 수 있다. 그래도 `quantity`는 그대로 둔다.
 - 프론트엔드는 `maxQuantity`에서 수량 버튼을 멈춘다. 그 사이 재고가 줄면 `setCartItem`의 409 `OUT_OF_STOCK`이 여전히 마지막 검사다.
 - `removeCartItem`은 항목이 없어도 200과 현재 장바구니를 준다.
-- 두 요청 모두 변경 후 장바구니 전체를 돌려준다.
+- `removeCartItems`는 장바구니 화면의 "선택 삭제"가 부른다. `productId`를 `?productId=1&productId=2`처럼 되풀이해 받으므로 `@RequestParam productId: List<Long>`으로 받는다. 비었거나, 100개를 넘거나, 1보다 작은 id가 있으면 400 `VALIDATION_FAILED`이고 아무것도 지우지 않는다. 장바구니에 없는 id와 겹친 id는 무시한다. 한 트랜잭션에서 `delete ... where cart_id = ? and product_id in (...)` 한 문장으로 지운다.
+- 세 요청 모두 변경 후 장바구니 전체를 돌려준다.
 - 항목은 처음 담은 순서대로 준다. 수량을 바꿔도 순서는 그대로다.
-- 사용자마다 `cart` 행을 하나 두고 `setCartItem`, `removeCartItem`, `createOrder`가 모두 이 행을 `SELECT ... FOR UPDATE`로 잠근다. 주문이 읽는 장바구니와 비우는 장바구니가 같아진다.
+- 사용자마다 `cart` 행을 하나 두고 `setCartItem`, `removeCartItem`, `removeCartItems`, `createOrder`가 모두 이 행을 `SELECT ... FOR UPDATE`로 잠근다. 주문이 읽는 장바구니와 비우는 장바구니가 같아진다.
 
 금액은 서버가 계산한다. 프론트엔드는 계산하지 않는다.
 
