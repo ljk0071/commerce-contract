@@ -2,6 +2,8 @@
 
 이 문서는 `contract/openapi.yaml`을 Spring Boot(Kotlin)로 구현할 때 지킬 규칙을 모은 참조 문서다. 계약과 이 문서가 다르면 계약이 맞다. 규칙마다 그 규칙을 검사하는 TLA+ 속성을 마지막 표에 적었다. 명세는 `spec/tla/`에 있고 `bash scripts/verify-specs.sh`가 검사한다.
 
+이 문서는 commerce-contract 저장소에 있고, commerce-fe와 commerce-be가 이 저장소를 `contract/` submodule로 함께 쓴다. 이 문서에 나오는 `spec/`, `scripts/`, `mock-server/`, `e2e/`, `docs/`, `src/` 경로와 `npm` 명령은 모두 commerce-fe 저장소 기준이다.
+
 ## 엔드포인트
 
 모든 경로는 `/api/v1` 아래에 있다. 오류는 모두 `application/problem+json`이고 `code`로 구분한다.
