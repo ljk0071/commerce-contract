@@ -12,7 +12,9 @@ info:
     - 목록 응답은 Spring Data `PagedModel` 직렬화 형식이다. `page.number`는 0부터 시작한다.
     - 금액은 `Money`(정수, 원 단위)로 주고받는다. 부동소수점을 쓰지 않는다.
     - 오류는 RFC 9457 `application/problem+json`이며 `code` 확장 필드로 분기한다.
-    - 인증이 필요한 요청은 `Authorization: Bearer <accessToken>` 헤더를 보낸다.
+    - 인증은 서버 세션이다. 로그인하면 `SESSION` 쿠키(HttpOnly)가 오고, 인증이 필요한 요청은 이 쿠키를 그대로 보낸다.
+    - 상태를 바꾸는 요청(POST, PUT, PATCH, DELETE)은 `XSRF-TOKEN` 쿠키 값을 `X-XSRF-TOKEN` 헤더에 넣어 보낸다. 로그인과 회원가입도 같다.
+      `XSRF-TOKEN` 쿠키는 아무 응답에나 실려 오므로, 처음 상태를 바꾸기 전에 GET을 한 번 한다. 로그인, 회원가입, 로그아웃 뒤에는 값이 바뀐다.
     - 상태를 만드는 POST는 `Idempotency-Key` 헤더로 재시도해도 결과가 하나만 생긴다.
 servers:
   - url: http://localhost:8080
@@ -26,13 +28,14 @@ tags:
     description: 로그인 사용자의 장바구니
   - name: orders
     description: 주문 생성, 결제, 취소, 조회
-security: []
+security: [ ]
 paths:
   /api/v1/auth/signup:
     post:
-      tags: [auth]
+      tags: [ auth ]
       operationId: signup
       summary: 회원가입
+      security: [ { xsrfToken: [ ] } ]
       requestBody:
         required: true
         content:
@@ -40,11 +43,12 @@ paths:
             schema: { $ref: '#/components/schemas/SignupRequest' }
       responses:
         '201':
-          description: 가입 완료, 바로 로그인된 상태의 토큰을 준다
+          description: 가입 완료. 바로 로그인된 상태이고 새 `SESSION`과 `XSRF-TOKEN` 쿠키가 온다
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AuthResponse' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409':
           description: 'code: EMAIL_TAKEN'
           content:
@@ -52,9 +56,10 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
   /api/v1/auth/login:
     post:
-      tags: [auth]
+      tags: [ auth ]
       operationId: login
       summary: 로그인
+      security: [ { xsrfToken: [ ] } ]
       requestBody:
         required: true
         content:
@@ -62,7 +67,7 @@ paths:
             schema: { $ref: '#/components/schemas/LoginRequest' }
       responses:
         '200':
-          description: 로그인 성공
+          description: 로그인 성공. 새 `SESSION`과 `XSRF-TOKEN` 쿠키가 온다. 로그인 전의 세션 id는 쓸 수 없게 된다
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AuthResponse' }
@@ -72,9 +77,22 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/v1/auth/logout:
+    post:
+      tags: [ auth ]
+      operationId: logout
+      summary: 로그아웃
+      description: |
+        현재 세션을 끝내고 `SESSION`과 `XSRF-TOKEN` 쿠키를 지운다. 로그인하지 않았거나 이미 끝난 세션이어도 204다(멱등).
+      security: [ { xsrfToken: [ ] } ]
+      responses:
+        '204':
+          description: 로그아웃 완료
+        '403': { $ref: '#/components/responses/Forbidden' }
   /oauth2/authorization/{provider}:
     get:
-      tags: [auth]
+      tags: [ auth ]
       operationId: startOAuthLogin
       summary: 소셜 로그인 시작 (브라우저 이동)
       description: |
@@ -99,14 +117,14 @@ paths:
         '400': { $ref: '#/components/responses/ValidationFailed' }
   /login/oauth2/code/{provider}:
     get:
-      tags: [auth]
+      tags: [ auth ]
       operationId: oauthCallback
       summary: 소셜 로그인 제공자 콜백 (브라우저 이동)
       description: |
         제공자가 사용자를 돌려보내는 주소다. Spring Security `oauth2Login`의 기본 경로와 같다. Apple은 form_post를 쓰므로 POST로 온다.
         백엔드는 제공자 code를 교환하고 사용자를 찾거나 만든 뒤, 1회용 로그인 코드를 발급해 프론트엔드로 302 리다이렉트한다.
         성공 시 `/auth/oauth/callback?code={1회용 코드}`로, 실패 시 `/auth/oauth/callback?error={OAuthErrorCode}`로 보낸다. Location은 프론트엔드 상대 경로나 프론트엔드 origin의 절대 URL이다(Spring ForwardedHeaderFilter는 상대 경로를 절대 URL로 바꾼다).
-        1회용 코드는 60초 안에 한 번만 쓸 수 있다. 액세스 토큰을 URL에 싣지 않으려고 이렇게 한다.
+        1회용 코드는 60초 안에 한 번만 쓸 수 있다. 세션을 URL로 넘기지 않으려고 이렇게 한다.
       parameters:
         - $ref: '#/components/parameters/OAuthProvider'
       responses:
@@ -115,7 +133,7 @@ paths:
           headers:
             Location: { schema: { type: string } }
     post:
-      tags: [auth]
+      tags: [ auth ]
       operationId: oauthCallbackFormPost
       summary: 소셜 로그인 제공자 콜백, form_post (Apple)
       description: GET과 같은 동작이다. Apple이 response_mode=form_post로 보낼 때 쓴다.
@@ -128,11 +146,12 @@ paths:
             Location: { schema: { type: string } }
   /api/v1/auth/oauth/token:
     post:
-      tags: [auth]
+      tags: [ auth ]
       operationId: exchangeOAuthCode
-      summary: 소셜 로그인 1회용 코드를 토큰으로 교환
+      summary: 소셜 로그인 1회용 코드로 로그인
+      security: [ { xsrfToken: [ ] } ]
       description: |
-        Next.js 서버가 콜백에서 받은 1회용 코드를 액세스 토큰으로 바꾼다. 같은 코드를 두 번 쓰거나 60초가 지나면 400 OAUTH_CODE_INVALID.
+        Next.js 서버가 콜백에서 받은 1회용 코드로 로그인 세션을 만든다. 성공하면 새 `SESSION`과 `XSRF-TOKEN` 쿠키가 온다. 같은 코드를 두 번 쓰거나 60초가 지나면 400 OAUTH_CODE_INVALID.
         binding이 코드 발급 때 묶은 값과 다르면 400 OAUTH_CODE_INVALID이고, 그 코드는 폐기한다.
         그래서 공격자가 자기 계정으로 받은 코드를 피해자 브라우저에 열게 해도 피해자는 공격자 계정으로 로그인되지 않는다.
       requestBody:
@@ -151,12 +170,13 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v1/me:
     get:
-      tags: [auth]
+      tags: [ auth ]
       operationId: getMe
       summary: 내 정보
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ] } ]
       responses:
         '200':
           description: 현재 사용자
@@ -166,7 +186,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/categories:
     get:
-      tags: [catalog]
+      tags: [ catalog ]
       operationId: listCategories
       summary: 카테고리 목록
       responses:
@@ -180,7 +200,7 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/products:
     get:
-      tags: [catalog]
+      tags: [ catalog ]
       operationId: listProducts
       summary: 상품 목록 (페이지)
       description: |
@@ -211,7 +231,7 @@ paths:
         '400': { $ref: '#/components/responses/ValidationFailed' }
   /api/v1/products/{productId}:
     get:
-      tags: [catalog]
+      tags: [ catalog ]
       operationId: getProduct
       summary: 상품 상세
       parameters:
@@ -225,10 +245,10 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/cart:
     get:
-      tags: [cart]
+      tags: [ cart ]
       operationId: getCart
       summary: 장바구니 조회
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ] } ]
       responses:
         '200':
           description: 현재 사용자의 장바구니. 비어 있어도 200.
@@ -238,13 +258,13 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/cart/items:
     delete:
-      tags: [cart]
+      tags: [ cart ]
       operationId: removeCartItems
       summary: 장바구니 항목 여러 개 삭제
       description: |
         장바구니 화면에서 고른 항목을 한 번에 지운다. `?productId=1&productId=2`처럼 같은 이름을 되풀이한다.
         한 트랜잭션에서 모두 지우거나 하나도 지우지 않는다. 장바구니에 없는 id와 겹친 id는 무시하고 200이다(멱등).
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - name: productId
           in: query
@@ -265,15 +285,16 @@ paths:
               schema: { $ref: '#/components/schemas/CartResponse' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v1/cart/items/{productId}:
     put:
-      tags: [cart]
+      tags: [ cart ]
       operationId: setCartItem
       summary: 장바구니 수량 지정
       description: |
         수량을 "더하지" 않고 "지정"한다. 같은 요청을 여러 번 보내도 결과가 같다(멱등).
         재고보다 많은 수량은 409 OUT_OF_STOCK.
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/ProductId'
       requestBody:
@@ -289,14 +310,15 @@ paths:
               schema: { $ref: '#/components/schemas/CartResponse' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
     delete:
-      tags: [cart]
+      tags: [ cart ]
       operationId: removeCartItem
       summary: 장바구니 항목 삭제
       description: 없는 항목을 지워도 200 (멱등).
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/ProductId'
       responses:
@@ -306,13 +328,14 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/CartResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v1/orders:
     get:
-      tags: [orders]
+      tags: [ orders ]
       operationId: listOrders
       summary: 주문 목록 (페이지)
       description: 최신 주문 먼저 (createdAt 내림차순, 동점이면 id 내림차순).
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
@@ -324,7 +347,7 @@ paths:
               schema: { $ref: '#/components/schemas/OrderPageResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
     post:
-      tags: [orders]
+      tags: [ orders ]
       operationId: createOrder
       summary: 주문 생성
       description: |
@@ -334,7 +357,7 @@ paths:
         같은 사용자가 같은 Idempotency-Key로 다시 보내면 새 주문을 만들지 않고 처음 만든 주문을 200으로 돌려준다.
         같은 키를 다른 요청 본문으로 쓰면 422 IDEMPOTENCY_KEY_REUSED.
         이 동작은 spec/tla/Checkout.tla 의 CreateOrder 액션과 불변식으로 검증되어 있다.
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -355,6 +378,7 @@ paths:
               schema: { $ref: '#/components/schemas/OrderResponse' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409':
           description: 'code: CART_EMPTY 또는 OUT_OF_STOCK'
           content:
@@ -367,10 +391,10 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
   /api/v1/orders/{orderId}:
     get:
-      tags: [orders]
+      tags: [ orders ]
       operationId: getOrder
       summary: 주문 상세
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/OrderId'
       responses:
@@ -383,7 +407,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/orders/{orderId}/payment/checkout:
     post:
-      tags: [orders]
+      tags: [ orders ]
       operationId: startPaymentCheckout
       summary: 토스페이먼츠 결제창에 넘길 값 받기
       description: |
@@ -391,7 +415,7 @@ paths:
         금액은 백엔드가 주문에서 계산한 값이다. 프론트엔드는 이 값을 그대로 위젯에 넘기고 바꾸지 않는다.
         clientKey는 백엔드가 가진 secretKey와 같은 상점의 키다. 두 키를 한 곳(백엔드)에서 관리하려고 응답에 싣는다.
         PENDING_PAYMENT가 아니면 409 ORDER_NOT_PAYABLE.
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/OrderId'
       responses:
@@ -401,6 +425,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PaymentCheckoutResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: 'code: ORDER_NOT_PAYABLE'
@@ -409,7 +434,7 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
   /api/v1/orders/{orderId}/payment/confirm:
     post:
-      tags: [orders]
+      tags: [ orders ]
       operationId: confirmPayment
       summary: 토스페이먼츠 결제 승인
       description: |
@@ -423,7 +448,7 @@ paths:
         이미 같은 paymentKey로 PAID가 된 주문이면 토스를 다시 부르지 않고 200으로 현재 주문을 준다(멱등).
         같은 Idempotency-Key를 다른 본문이나 다른 주문으로 보내면 422 IDEMPOTENCY_KEY_REUSED.
         가상계좌처럼 입금을 기다리는 결제수단은 지원하지 않는다. 토스 응답 status가 DONE이 아니면 409 PAYMENT_REJECTED.
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -440,6 +465,7 @@ paths:
               schema: { $ref: '#/components/schemas/OrderResponse' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: 'code: ORDER_NOT_PAYABLE 또는 PAYMENT_REJECTED'
@@ -453,13 +479,13 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
   /api/v1/orders/{orderId}/cancel:
     post:
-      tags: [orders]
+      tags: [ orders ]
       operationId: cancelOrder
       summary: 주문 취소
       description: |
         PENDING_PAYMENT 또는 PAID → CANCELLED. 예약한 재고를 되돌린다. PAID였다면 환불도 백엔드가 처리한다.
         이미 CANCELLED면 200으로 현재 주문을 준다(멱등). SHIPPED 이후는 409 ORDER_NOT_CANCELLABLE.
-      security: [{ bearerAuth: [] }]
+      security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
         - $ref: '#/components/parameters/OrderId'
       responses:
@@ -469,6 +495,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/OrderResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: 'code: ORDER_NOT_CANCELLABLE'
@@ -477,10 +504,17 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: SESSION
+      description: 로그인하면 백엔드가 주는 세션 쿠키(HttpOnly). 값을 읽거나 만들지 않고 받은 그대로 보낸다
+    xsrfToken:
+      type: apiKey
+      in: header
+      name: X-XSRF-TOKEN
+      description: |
+        CSRF 토큰. 백엔드가 주는 `XSRF-TOKEN` 쿠키(HttpOnly 아님) 값을 그대로 넣는다. 없거나 쿠키와 다르면 403 FORBIDDEN.
   parameters:
     OAuthProvider:
       name: provider
@@ -525,7 +559,12 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     Unauthorized:
-      description: 'code: UNAUTHORIZED. 토큰이 없거나 만료됨'
+      description: 'code: UNAUTHORIZED. 세션 쿠키가 없거나, 세션이 만료되었거나, 비밀번호 변경이나 탈퇴로 세션이 끝남'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: 'code: FORBIDDEN. X-XSRF-TOKEN 헤더가 없거나 XSRF-TOKEN 쿠키와 다름'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
@@ -542,10 +581,10 @@ components:
   schemas:
     OAuthProvider:
       type: string
-      enum: [google, apple, naver]
+      enum: [ google, apple, naver ]
     OAuthTokenRequest:
       type: object
-      required: [code, binding]
+      required: [ code, binding ]
       properties:
         code: { type: string, minLength: 1, maxLength: 200 }
         binding:
@@ -559,18 +598,18 @@ components:
         OAUTH_CANCELLED: 사용자가 동의 화면에서 취소함.
         OAUTH_FAILED: 제공자 오류나 state 불일치 등 그 밖의 실패.
         EMAIL_TAKEN: 같은 이메일이 다른 로그인 방법으로 이미 가입되어 있음. 계정 연결은 하지 않는다.
-      enum: [OAUTH_CANCELLED, OAUTH_FAILED, EMAIL_TAKEN]
+      enum: [ OAUTH_CANCELLED, OAUTH_FAILED, EMAIL_TAKEN ]
     Money:
       type: object
       description: 원 단위 정수 금액. KRW는 소수 단위가 없다.
-      required: [amount, currency]
+      required: [ amount, currency ]
       properties:
-        amount: { type: integer, format: int64, minimum: 0, examples: [39000] }
+        amount: { type: integer, format: int64, minimum: 0, examples: [ 39000 ] }
         currency: { type: string, const: KRW }
     PageMetadata:
       type: object
       description: Spring Data PagedModel.PageMetadata 와 같은 형태
-      required: [size, number, totalElements, totalPages]
+      required: [ size, number, totalElements, totalPages ]
       properties:
         size: { type: integer, minimum: 1 }
         number: { type: integer, minimum: 0, description: 0부터 시작 }
@@ -578,22 +617,22 @@ components:
         totalPages: { type: integer, minimum: 0 }
     ProductSort:
       type: string
-      enum: [NEWEST, PRICE_ASC, PRICE_DESC]
+      enum: [ NEWEST, PRICE_ASC, PRICE_DESC ]
       default: NEWEST
     StockStatus:
       type: string
       description: 'IN_STOCK: 재고 10개 이상, LOW_STOCK: 1~9개, SOLD_OUT: 0개'
-      enum: [IN_STOCK, LOW_STOCK, SOLD_OUT]
+      enum: [ IN_STOCK, LOW_STOCK, SOLD_OUT ]
     CategoryResponse:
       type: object
-      required: [id, slug, name]
+      required: [ id, slug, name ]
       properties:
         id: { type: integer, format: int64 }
-        slug: { type: string, pattern: '^[a-z0-9-]+$', examples: [outer] }
-        name: { type: string, examples: [아우터] }
+        slug: { type: string, pattern: '^[a-z0-9-]+$', examples: [ outer ] }
+        name: { type: string, examples: [ 아우터 ] }
     Image:
       type: object
-      required: [url, alt, width, height]
+      required: [ url, alt, width, height ]
       properties:
         url: { type: string, format: uri }
         alt: { type: string, description: 대체 텍스트. 장식 이미지면 빈 문자열 }
@@ -601,10 +640,10 @@ components:
         height: { type: integer, minimum: 1 }
     ProductSummaryResponse:
       type: object
-      required: [id, brand, name, price, thumbnail, stockStatus, category]
+      required: [ id, brand, name, price, thumbnail, stockStatus, category ]
       properties:
         id: { type: integer, format: int64 }
-        brand: { type: string, description: 브랜드 이름. 상품명 위에 따로 표시한다, examples: [모노아틀리에] }
+        brand: { type: string, description: 브랜드 이름. 상품명 위에 따로 표시한다, examples: [ 모노아틀리에 ] }
         name: { type: string }
         price:
           $ref: '#/components/schemas/Money'
@@ -624,7 +663,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/ProductSummaryResponse'
         - type: object
-          required: [description, images, stockQuantity, maxPerOrder]
+          required: [ description, images, stockQuantity, maxPerOrder ]
           properties:
             description: { type: string, description: 평문. HTML을 넣지 않는다 }
             images:
@@ -635,7 +674,7 @@ components:
             maxPerOrder: { type: integer, minimum: 1, description: 한 주문에 담을 수 있는 최대 수량 }
     ProductPageResponse:
       type: object
-      required: [content, page]
+      required: [ content, page ]
       properties:
         content:
           type: array
@@ -643,34 +682,33 @@ components:
         page: { $ref: '#/components/schemas/PageMetadata' }
     UserResponse:
       type: object
-      required: [id, email, name]
+      required: [ id, email, name ]
       properties:
         id: { type: integer, format: int64 }
         email: { type: string, format: email }
         name: { type: string }
     SignupRequest:
       type: object
-      required: [email, password, name]
+      required: [ email, password, name ]
       properties:
         email: { type: string, format: email, maxLength: 254 }
         password: { type: string, minLength: 8, maxLength: 64 }
         name: { type: string, minLength: 1, maxLength: 30 }
     LoginRequest:
       type: object
-      required: [email, password]
+      required: [ email, password ]
       properties:
         email: { type: string, format: email }
         password: { type: string }
     AuthResponse:
       type: object
-      required: [accessToken, expiresIn, user]
+      description: 로그인한 사용자. 세션은 Set-Cookie로 온다
+      required: [ user ]
       properties:
-        accessToken: { type: string }
-        expiresIn: { type: integer, description: 초 단위 유효 시간 }
         user: { $ref: '#/components/schemas/UserResponse' }
     CartItemResponse:
       type: object
-      required: [productId, name, thumbnail, unitPrice, quantity, lineTotal, stockStatus, maxPerOrder, maxQuantity]
+      required: [ productId, name, thumbnail, unitPrice, quantity, lineTotal, stockStatus, maxPerOrder, maxQuantity ]
       properties:
         productId: { type: integer, format: int64 }
         name: { type: string }
@@ -686,7 +724,7 @@ components:
           description: 지금 지정할 수 있는 최대 수량. min(현재 재고, maxPerOrder). 0이면 품절이다.
     CartResponse:
       type: object
-      required: [items, itemCount, subtotal, shippingFee, freeShippingThreshold, total]
+      required: [ items, itemCount, subtotal, shippingFee, freeShippingThreshold, total ]
       properties:
         items:
           type: array
@@ -703,28 +741,28 @@ components:
         total: { $ref: '#/components/schemas/Money' }
     SetCartItemRequest:
       type: object
-      required: [quantity]
+      required: [ quantity ]
       properties:
         quantity: { type: integer, minimum: 1, description: 'maxPerOrder 이하' }
     ShippingAddress:
       type: object
-      required: [recipient, phone, postalCode, address1]
+      required: [ recipient, phone, postalCode, address1 ]
       properties:
         recipient: { type: string, minLength: 1, maxLength: 30 }
-        phone: { type: string, pattern: '^01[0-9]-?[0-9]{3,4}-?[0-9]{4}$', examples: [010-1234-5678] }
+        phone: { type: string, pattern: '^01[0-9]-?[0-9]{3,4}-?[0-9]{4}$', examples: [ 010-1234-5678 ] }
         postalCode: { type: string, pattern: '^[0-9]{5}$' }
         address1: { type: string, minLength: 1, maxLength: 100 }
         address2: { type: string, maxLength: 100 }
         memo: { type: string, maxLength: 100 }
     CreateOrderRequest:
       type: object
-      required: [shippingAddress]
+      required: [ shippingAddress ]
       properties:
         shippingAddress: { $ref: '#/components/schemas/ShippingAddress' }
     PaymentCheckoutResponse:
       type: object
       description: 토스페이먼츠 결제위젯 SDK v2에 넘길 값
-      required: [clientKey, customerKey, tossOrderId, orderName, amount, customerName, customerEmail]
+      required: [ clientKey, customerKey, tossOrderId, orderName, amount, customerName, customerEmail ]
       properties:
         clientKey: { type: string, description: '결제위젯 연동 키 (test_gck_ 또는 live_gck_로 시작)' }
         customerKey:
@@ -735,24 +773,24 @@ components:
           type: string
           pattern: '^[A-Za-z0-9_-]{6,64}$'
           description: 토스에 넘길 주문 id. 주문마다 고유하다. Order.orderNumber를 그대로 써도 된다
-        orderName: { type: string, maxLength: 100, examples: ['베이직 캔버스 에코백 외 2건'] }
+        orderName: { type: string, maxLength: 100, examples: [ '베이직 캔버스 에코백 외 2건' ] }
         amount: { $ref: '#/components/schemas/Money' }
         customerName: { type: string }
         customerEmail: { type: string, format: email }
     ConfirmPaymentRequest:
       type: object
-      required: [paymentKey, tossOrderId, amount]
+      required: [ paymentKey, tossOrderId, amount ]
       properties:
         paymentKey: { type: string, minLength: 1, maxLength: 200 }
         tossOrderId: { type: string, pattern: '^[A-Za-z0-9_-]{6,64}$' }
         amount: { type: integer, format: int64, minimum: 0, description: successUrl 쿼리의 amount. 원 단위 }
     PaymentSummaryResponse:
       type: object
-      required: [method, approvedAt, receiptUrl]
+      required: [ method, approvedAt, receiptUrl ]
       properties:
         method: { type: string, description: '토스 응답의 method 그대로 (예 카드, 간편결제, 계좌이체)' }
         approvedAt: { type: string, format: date-time }
-        receiptUrl: { type: [string, 'null'], format: uri, description: 토스 영수증 주소 }
+        receiptUrl: { type: [ string, 'null' ], format: uri, description: 토스 영수증 주소 }
     OrderStatus:
       type: string
       description: |
@@ -761,10 +799,10 @@ components:
         PENDING_PAYMENT → CANCELLED (사용자 취소 또는 결제 기한 30분 만료)
         PAID → CANCELLED (사용자 취소, 환불)
         SHIPPED, DELIVERED 이후 취소 불가. SHIPPED/DELIVERED 전이는 백엔드(관리자) 전용.
-      enum: [PENDING_PAYMENT, PAID, SHIPPED, DELIVERED, CANCELLED]
+      enum: [ PENDING_PAYMENT, PAID, SHIPPED, DELIVERED, CANCELLED ]
     OrderLineResponse:
       type: object
-      required: [productId, name, thumbnail, unitPrice, quantity, lineTotal]
+      required: [ productId, name, thumbnail, unitPrice, quantity, lineTotal ]
       properties:
         productId: { type: integer, format: int64 }
         name: { type: string, description: 주문 시점 상품명 스냅샷 }
@@ -774,10 +812,10 @@ components:
         lineTotal: { $ref: '#/components/schemas/Money' }
     OrderSummaryResponse:
       type: object
-      required: [id, orderNumber, status, createdAt, total, firstLineName, lineCount]
+      required: [ id, orderNumber, status, createdAt, total, firstLineName, lineCount ]
       properties:
         id: { type: integer, format: int64 }
-        orderNumber: { type: string, examples: [20261124-000123] }
+        orderNumber: { type: string, examples: [ 20261124-000123 ] }
         status: { $ref: '#/components/schemas/OrderStatus' }
         createdAt: { type: string, format: date-time, description: 'ISO-8601, 오프셋 포함 (예 2026-11-24T10:00:00+09:00)' }
         total: { $ref: '#/components/schemas/Money' }
@@ -785,18 +823,18 @@ components:
         lineCount: { type: integer, minimum: 1 }
     OrderResponse:
       type: object
-      required: [id, orderNumber, status, createdAt, paymentDueAt, paidAt, cancelledAt, lines, subtotal, shippingFee, total, shippingAddress, payment, allowedActions]
+      required: [ id, orderNumber, status, createdAt, paymentDueAt, paidAt, cancelledAt, lines, subtotal, shippingFee, total, shippingAddress, payment, allowedActions ]
       properties:
         id: { type: integer, format: int64 }
         orderNumber: { type: string }
         status: { $ref: '#/components/schemas/OrderStatus' }
         createdAt: { type: string, format: date-time }
         paymentDueAt:
-          type: [string, 'null']
+          type: [ string, 'null' ]
           format: date-time
           description: PENDING_PAYMENT일 때만 값이 있다. 기한이 지난 PENDING_PAYMENT 주문은 응답 전에 CANCELLED로 바뀌므로, 응답의 paymentDueAt은 항상 미래다.
-        paidAt: { type: [string, 'null'], format: date-time }
-        cancelledAt: { type: [string, 'null'], format: date-time }
+        paidAt: { type: [ string, 'null' ], format: date-time }
+        cancelledAt: { type: [ string, 'null' ], format: date-time }
         lines:
           type: array
           minItems: 1
@@ -817,10 +855,10 @@ components:
             PENDING_PAYMENT → [PAY, CANCEL], PAID → [CANCEL], 그 외 → []
           items:
             type: string
-            enum: [PAY, CANCEL]
+            enum: [ PAY, CANCEL ]
     OrderPageResponse:
       type: object
-      required: [content, page]
+      required: [ content, page ]
       properties:
         content:
           type: array
@@ -831,7 +869,10 @@ components:
       enum:
         - VALIDATION_FAILED
         - UNAUTHORIZED
+        - FORBIDDEN
         - NOT_FOUND
+        - CONFLICT
+        - UNSUPPORTED_REQUEST
         - INVALID_CREDENTIALS
         - EMAIL_TAKEN
         - OUT_OF_STOCK
@@ -845,14 +886,14 @@ components:
         - INTERNAL_ERROR
     FieldError:
       type: object
-      required: [field, message]
+      required: [ field, message ]
       properties:
         field: { type: string, description: 'JSON 경로. 예 shippingAddress.phone' }
         message: { type: string, description: 사용자에게 그대로 보여줄 한국어 문장 }
     Problem:
       type: object
       description: RFC 9457 Problem Details. Spring의 ProblemDetail에 code, errors 속성을 더한 형태
-      required: [type, title, status, code]
+      required: [ type, title, status, code ]
       properties:
         type: { type: string, format: uri-reference, default: about:blank }
         title: { type: string }
