@@ -44,6 +44,7 @@
 | 빈 값         | `paymentDueAt`, `paidAt`, `cancelledAt`, `payment`는 값이 없으면 `null`로 보낸다. `payment.receiptUrl`도 토스가 주지 않으면 `null`이다                                                                                                                                                                                                                                                                                                                                   |
 | id            | UUIDv7 문자열(Kotlin `UUID`, DB `uuid`). 백엔드가 엔티티를 만들 때 정하고 DB가 만들지 않는다. 경로나 쿼리의 id가 UUID 형식이 아니면 400 `VALIDATION_FAILED`이고 `errors[].field`는 파라미터 이름(`productId`, `orderId`)이다. 형식은 맞지만 없는 id는 404 `NOT_FOUND`다. 클라이언트는 id에서 순서나 시각을 읽지 않는다 |
 | 주문번호      | `orderNumber`는 `yyyyMMdd-000123` 모양이다. 앞은 주문한 날짜(Asia/Seoul), 뒤는 DB 시퀀스(`order_number_seq`)에서 받은 번호를 6자리 이상으로 채운 것이다. 주문 id에서 만들지 않는다. 주문을 만들 때 한 번 정해 저장한다 |
+| 글자 입력값    | 회원가입 `name`, 배송지 `recipient`와 `address1`은 공백(스페이스, 탭, CR, LF)만으로 된 값이면 400 `VALIDATION_FAILED`이고 `errors[].field`는 그 필드다(`name`, `shippingAddress.recipient`). 계약의 `pattern`이 이 규칙이다. 앞뒤 공백은 백엔드가 지우지 않고 그대로 저장한다. 프론트엔드가 보내기 전에 지운다. `pattern`에 맞지 않는 값의 `errors[].message`는 정규식을 넣지 않고 "형식이 올바르지 않습니다."다 |
 | `stockStatus` | `stockQuantity`가 10 이상이면 `IN_STOCK`, 1에서 9면 `LOW_STOCK`, 0이면 `SOLD_OUT`                                                                                                                                                                                                                                                                                                                                                                                        |
 | `brand`       | 모든 상품에 있는 브랜드 이름 문자열이다. 목록과 상세에서 상품명 위에 따로 표시한다                                                                                                                                                                                                                                                                                                                                                                                       |
 | 할인          | `price`는 지금 파는 가격이다. 할인 중이면 정가를 `listPrice`로, 할인율을 `discountRate`로 함께 보낸다. 할인하지 않으면 두 필드를 모두 빼고 보낸다(`null`이 아니다). `discountRate`는 백엔드가 `floor((listPrice - price) * 100 / listPrice)`로 계산한 1에서 99 사이 정수이고, 프론트엔드는 이 값을 다시 계산하지 않고 그대로 표시한다. `PRICE_ASC`와 `PRICE_DESC` 정렬과 장바구니, 주문 금액은 모두 `price` 기준이다                                                     |
@@ -107,7 +108,7 @@
   "status": 400,
   "detail": "입력값을 확인해 주세요.",
   "code": "VALIDATION_FAILED",
-  "errors": [{ "field": "shippingAddress.phone", "message": "휴대폰 번호 형식이 아닙니다." }]
+  "errors": [{ "field": "shippingAddress.phone", "message": "형식이 올바르지 않습니다." }]
 }
 ```
 
@@ -542,7 +543,9 @@ update product
   `MOCK_TOSS_SECRET_KEY`로 내 테스트 키를 쓸 수 있다. 위의 승인 순서, 토스 `Idempotency-Key`, 환불, 5xx 처리를 따른다. 응답을 못 받은 승인의 정리 작업과
   `CONFIRMING` 기록은 없다.
 - `fake`(Playwright): 네트워크를 쓰지 않는다. 어떤 `paymentKey`든 카드 결제로 승인하고, `fail_`로 시작하는 `paymentKey`는 `REJECT_CARD_PAYMENT`로
-  거절한다.
+  거절한다. `refund_fail_`로 시작하는 `paymentKey`의 환불은 `FAILED_INTERNAL_SYSTEM_PROCESSING`으로 실패한다.
+
+목 서버의 오류 `detail`은 같은 상황에서 백엔드와 같은 문장을 쓴다. 문구를 바꿀 때는 둘을 함께 바꾼다.
 
 ## 결제 기한 만료
 
