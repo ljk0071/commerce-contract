@@ -11,6 +11,7 @@ info:
     - 모든 경로는 `/api/v1` 아래에 있다.
     - 목록 응답은 Spring Data `PagedModel` 직렬화 형식이다. `page.number`는 0부터 시작한다.
     - 금액은 `Money`(정수, 원 단위)로 주고받는다. 부동소수점을 쓰지 않는다.
+    - id는 백엔드가 만드는 UUIDv7 문자열(`format: uuid`)이다. 클라이언트는 형식만 믿고 순서나 시각을 읽지 않는다.
     - 오류는 RFC 9457 `application/problem+json`이며 `code` 확장 필드로 분기한다.
     - 인증은 서버 세션이다. 로그인하면 `SESSION` 쿠키(HttpOnly)가 오고, 인증이 필요한 요청은 이 쿠키를 그대로 보낸다.
     - 상태를 바꾸는 요청(POST, PUT, PATCH, DELETE)은 `XSRF-TOKEN` 쿠키 값을 `X-XSRF-TOKEN` 헤더에 넣어 보낸다. 로그인과 회원가입도 같다.
@@ -262,7 +263,7 @@ paths:
       operationId: removeCartItems
       summary: 장바구니 항목 여러 개 삭제
       description: |
-        장바구니 화면에서 고른 항목을 한 번에 지운다. `?productId=1&productId=2`처럼 같은 이름을 되풀이한다.
+        장바구니 화면에서 고른 항목을 한 번에 지운다. `?productId=01a05a43-fc00-7000-8200-000000000001&productId=01a05a43-fc00-7000-8200-000000000002`처럼 같은 이름을 되풀이한다.
         한 트랜잭션에서 모두 지우거나 하나도 지우지 않는다. 장바구니에 없는 id와 겹친 id는 무시하고 200이다(멱등).
       security: [ { sessionCookie: [ ], xsrfToken: [ ] } ]
       parameters:
@@ -271,12 +272,12 @@ paths:
           required: true
           style: form
           explode: true
-          description: 지울 상품 id. 1개 이상 100개 이하
+          description: 지울 상품 id(UUID). 1개 이상 100개 이하. UUID 형식이 아닌 값이 있으면 400 VALIDATION_FAILED
           schema:
             type: array
             minItems: 1
             maxItems: 100
-            items: { type: integer, format: int64, minimum: 1 }
+            items: { type: string, format: uuid }
       responses:
         '200':
           description: 변경 후 장바구니 전체
@@ -535,12 +536,14 @@ components:
       name: productId
       in: path
       required: true
-      schema: { type: integer, format: int64, minimum: 1 }
+      description: 상품 id(UUIDv7). UUID 형식이 아니면 400 VALIDATION_FAILED
+      schema: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8200-000000000001 ] }
     OrderId:
       name: orderId
       in: path
       required: true
-      schema: { type: integer, format: int64, minimum: 1 }
+      description: 주문 id(UUIDv7). UUID 형식이 아니면 400 VALIDATION_FAILED
+      schema: { type: string, format: uuid, examples: [ 01a20b11-1a80-7c3e-9a51-6f0d2b7e4a10 ] }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -627,7 +630,7 @@ components:
       type: object
       required: [ id, slug, name ]
       properties:
-        id: { type: integer, format: int64 }
+        id: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8100-000000000001 ] }
         slug: { type: string, pattern: '^[a-z0-9-]+$', examples: [ outer ] }
         name: { type: string, examples: [ 아우터 ] }
     Image:
@@ -642,7 +645,7 @@ components:
       type: object
       required: [ id, brand, name, price, thumbnail, stockStatus, category ]
       properties:
-        id: { type: integer, format: int64 }
+        id: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8200-000000000001 ] }
         brand: { type: string, description: 브랜드 이름. 상품명 위에 따로 표시한다, examples: [ 모노아틀리에 ] }
         name: { type: string }
         price:
@@ -684,7 +687,7 @@ components:
       type: object
       required: [ id, email, name ]
       properties:
-        id: { type: integer, format: int64 }
+        id: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8300-000000000001 ] }
         email: { type: string, format: email }
         name: { type: string }
     SignupRequest:
@@ -710,7 +713,7 @@ components:
       type: object
       required: [ productId, name, thumbnail, unitPrice, quantity, lineTotal, stockStatus, maxPerOrder, maxQuantity ]
       properties:
-        productId: { type: integer, format: int64 }
+        productId: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8200-000000000001 ] }
         name: { type: string }
         thumbnail: { $ref: '#/components/schemas/Image' }
         unitPrice: { $ref: '#/components/schemas/Money' }
@@ -804,7 +807,7 @@ components:
       type: object
       required: [ productId, name, thumbnail, unitPrice, quantity, lineTotal ]
       properties:
-        productId: { type: integer, format: int64 }
+        productId: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8200-000000000001 ] }
         name: { type: string, description: 주문 시점 상품명 스냅샷 }
         thumbnail: { $ref: '#/components/schemas/Image' }
         unitPrice: { $ref: '#/components/schemas/Money' }
@@ -814,7 +817,7 @@ components:
       type: object
       required: [ id, orderNumber, status, createdAt, total, firstLineName, lineCount ]
       properties:
-        id: { type: integer, format: int64 }
+        id: { type: string, format: uuid, examples: [ 01a20b11-1a80-7c3e-9a51-6f0d2b7e4a10 ] }
         orderNumber: { type: string, examples: [ 20261124-000123 ] }
         status: { $ref: '#/components/schemas/OrderStatus' }
         createdAt: { type: string, format: date-time, description: 'ISO-8601, 오프셋 포함 (예 2026-11-24T10:00:00+09:00)' }
@@ -825,7 +828,7 @@ components:
       type: object
       required: [ id, orderNumber, status, createdAt, paymentDueAt, paidAt, cancelledAt, lines, subtotal, shippingFee, total, shippingAddress, payment, allowedActions ]
       properties:
-        id: { type: integer, format: int64 }
+        id: { type: string, format: uuid, examples: [ 01a20b11-1a80-7c3e-9a51-6f0d2b7e4a10 ] }
         orderNumber: { type: string }
         status: { $ref: '#/components/schemas/OrderStatus' }
         createdAt: { type: string, format: date-time }

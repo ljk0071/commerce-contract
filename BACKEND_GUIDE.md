@@ -42,7 +42,8 @@
 | 금액          | `Money { amount, currency }`. `amount`는 원 단위 정수(Kotlin `Long`, DB `bigint`), `currency`는 항상 `"KRW"`다. `Double`과 `BigDecimal` 소수 연산을 쓰지 않는다                                                                                                                                                                                                                                                                                                          |
 | 시각          | ISO-8601 문자열에 오프셋을 붙인다. 예 `2026-11-24T10:00:00+09:00`. DTO 필드는 `OffsetDateTime`, DB는 `timestamptz`다. 숫자 타임스탬프로 보내지 않는다                                                                                                                                                                                                                                                                                                                    |
 | 빈 값         | `paymentDueAt`, `paidAt`, `cancelledAt`, `payment`는 값이 없으면 `null`로 보낸다. `payment.receiptUrl`도 토스가 주지 않으면 `null`이다                                                                                                                                                                                                                                                                                                                                   |
-| id            | `Long`. 경로의 id가 1보다 작거나 숫자가 아니면 400 `VALIDATION_FAILED`                                                                                                                                                                                                                                                                                                                                                                                                   |
+| id            | UUIDv7 문자열(Kotlin `UUID`, DB `uuid`). 백엔드가 엔티티를 만들 때 정하고 DB가 만들지 않는다. 경로나 쿼리의 id가 UUID 형식이 아니면 400 `VALIDATION_FAILED`이고 `errors[].field`는 파라미터 이름(`productId`, `orderId`)이다. 형식은 맞지만 없는 id는 404 `NOT_FOUND`다. 클라이언트는 id에서 순서나 시각을 읽지 않는다 |
+| 주문번호      | `orderNumber`는 `yyyyMMdd-000123` 모양이다. 앞은 주문한 날짜(Asia/Seoul), 뒤는 DB 시퀀스(`order_number_seq`)에서 받은 번호를 6자리 이상으로 채운 것이다. 주문 id에서 만들지 않는다. 주문을 만들 때 한 번 정해 저장한다 |
 | `stockStatus` | `stockQuantity`가 10 이상이면 `IN_STOCK`, 1에서 9면 `LOW_STOCK`, 0이면 `SOLD_OUT`                                                                                                                                                                                                                                                                                                                                                                                        |
 | `brand`       | 모든 상품에 있는 브랜드 이름 문자열이다. 목록과 상세에서 상품명 위에 따로 표시한다                                                                                                                                                                                                                                                                                                                                                                                       |
 | 할인          | `price`는 지금 파는 가격이다. 할인 중이면 정가를 `listPrice`로, 할인율을 `discountRate`로 함께 보낸다. 할인하지 않으면 두 필드를 모두 빼고 보낸다(`null`이 아니다). `discountRate`는 백엔드가 `floor((listPrice - price) * 100 / listPrice)`로 계산한 1에서 99 사이 정수이고, 프론트엔드는 이 값을 다시 계산하지 않고 그대로 표시한다. `PRICE_ASC`와 `PRICE_DESC` 정렬과 장바구니, 주문 금액은 모두 `price` 기준이다                                                     |
@@ -76,7 +77,8 @@
 
 이 값으로 `PageRequest.of(page, size, sort)`를 만들어 조회하고 `Page<ProductSummaryResponse>`를 돌려준다.
 
-정렬은 항상 마지막에 `id DESC`를 붙인다. 동점 기준이 없으면 같은 상품이 두 페이지에 나오거나 어느 페이지에도 나오지 않는다.
+정렬은 항상 마지막에 `id DESC`를 붙인다. 동점 기준이 없으면 같은 상품이 두 페이지에 나오거나 어느 페이지에도 나오지 않는다. id는 UUID라도 PostgreSQL `uuid`가
+바이트 순서로 전순서를 가지므로 결과는 결정적이다. 최신순의 기준은 `created_at`이고 id는 동점만 가른다.
 
 | 목록           | `sort`          | `ORDER BY`                 |
 |----------------|-----------------|----------------------------|
@@ -114,7 +116,7 @@
   `shippingAddress.phone` 형식이다.
 - `@RestControllerAdvice` 클래스가 `ResponseEntityExceptionHandler`를 상속한다. `handleMethodArgumentNotValid`와
   `handleHandlerMethodValidationException`을 재정의해 `VALIDATION_FAILED`와 `errors`를 넣는다. 빠진 `Idempotency-Key` 헤더, 형식이 틀린
-  JSON, 숫자가 아닌 `page`도 같은 400이다.
+  JSON, 숫자가 아닌 `page`, UUID가 아닌 경로 id도 같은 400이다.
 - `handleExceptionInternal`도 재정의해, `code`가 없는 `ProblemDetail`에 상태별 기본 `code`를 넣는다. 400은 `VALIDATION_FAILED`, 401은
   `UNAUTHORIZED`, 403은 `FORBIDDEN`, 404는 `NOT_FOUND`, 405, 406, 415는 `UNSUPPORTED_REQUEST`, 409는 `CONFLICT`, 그 밖은 `INTERNAL_ERROR`다.
 - 낙관적 잠금 실패(`ObjectOptimisticLockingFailureException`)는 409 `CONFLICT`다. 서버 오류가 아니므로 ERROR 로그를 남기지 않는다.
@@ -188,7 +190,7 @@ Spring Security `oauth2Login`의 기본 경로를 그대로 쓴다. 브라우저
 
 ### 프록시가 보내는 헤더
 
-`server.forward-headers-strategy=framework`를 켠다. 그러면 `ForwardedHeaderFilter`가 `{baseUrl}`을 프론트엔드 origin으로 만들고,
+`server.request.header.forwarded.strategy=framework`를 켠다(Spring Boot 4.2 이름. 예전 이름 `server.forward-headers-strategy`는 4.2에서 deprecated다). 그러면 `ForwardedHeaderFilter`가 `{baseUrl}`을 프론트엔드 origin으로 만들고,
 `redirect_uri`가 `{프론트엔드 origin}/login/oauth2/code/{registrationId}`가 된다. Next.js 프록시가 실제로 보내는 값은 다음과 같다. echo 서버를 백엔드로
 두고 `next start`, `next dev`, Cloudflare 터널에서 확인했다.
 
@@ -303,8 +305,8 @@ form POST도 same-site 요청이 되어, 위의 SameSite 문제는 목 서버로
   주문이 재고를 가져가면 다음 응답에서 `maxQuantity`가 `quantity`보다 작아질 수 있다. 그래도 `quantity`는 그대로 둔다.
 - 프론트엔드는 `maxQuantity`에서 수량 버튼을 멈춘다. 그 사이 재고가 줄면 `setCartItem`의 409 `OUT_OF_STOCK`이 여전히 마지막 검사다.
 - `removeCartItem`은 항목이 없어도 200과 현재 장바구니를 준다.
-- `removeCartItems`는 장바구니 화면의 "선택 삭제"가 부른다. `productId`를 `?productId=1&productId=2`처럼 되풀이해 받으므로
-  `@RequestParam productId: List<Long>`으로 받는다. 비었거나, 100개를 넘거나, 1보다 작은 id가 있으면 400 `VALIDATION_FAILED`이고 아무것도 지우지 않는다.
+- `removeCartItems`는 장바구니 화면의 "선택 삭제"가 부른다. `productId`를 `?productId={uuid}&productId={uuid}`처럼 되풀이해 받으므로
+  `@RequestParam productId: List<UUID>`로 받는다. 비었거나, 100개를 넘거나, UUID 형식이 아닌 id가 있으면 400 `VALIDATION_FAILED`이고 아무것도 지우지 않는다.
   장바구니에 없는 id와 겹친 id는 무시한다. 한 트랜잭션에서 `delete ... where cart_id = ? and product_id in (...)` 한 문장으로 지운다.
 - 세 요청 모두 변경 후 장바구니 전체를 돌려준다.
 - 항목은 처음 담은 순서대로 준다. 수량을 바꿔도 순서는 그대로다.
@@ -330,11 +332,11 @@ form POST도 same-site 요청이 되어, 위의 SameSite 문제는 목 서버로
 
 ```sql
 create table idempotency_record (
-    user_id         bigint      not null,
+    user_id         uuid        not null,
     idempotency_key uuid        not null,
     operation       varchar(20) not null, -- CREATE_ORDER, CONFIRM_PAYMENT
     request_hash    char(64)    not null, -- 요청 본문의 SHA-256 16진수. CONFIRM_PAYMENT는 orderId도 넣는다
-    order_id        bigint,
+    order_id        uuid,
     created_at      timestamptz not null default now(),
     primary key (user_id, idempotency_key)
 );
