@@ -135,6 +135,7 @@
 | `CONFLICT`                | 409           | 다른 요청이 같은 자원을 먼저 바꿨다(낙관적 잠금). 다시 읽고 시도한다                                    |
 | `OUT_OF_STOCK`            | 409           | 지정 수량이나 주문 수량이 재고보다 많다                                                                 |
 | `CART_EMPTY`              | 409           | 빈 장바구니로 주문했다                                                                                  |
+| `CART_CHANGED`            | 409           | 주문의 `expectedItems`가 지금 장바구니와 다르다(다른 탭이나 기기에서 바꿨다)                            |
 | `ORDER_NOT_PAYABLE`       | 409           | `startPaymentCheckout`이나 `confirmPayment`를 받았는데 `PENDING_PAYMENT`가 아니거나 결제 기한이 지났다  |
 | `PAYMENT_AMOUNT_MISMATCH` | 422           | `confirmPayment`의 `amount`나 `tossOrderId`가 주문과 다르다. 토스를 부르지 않는다                       |
 | `PAYMENT_REJECTED`        | 409           | 토스가 승인을 거절했거나 입금을 기다리는 결제수단이다. `detail`은 토스 메시지, `tossCode`는 토스 코드다 |
@@ -352,6 +353,7 @@ create table idempotency_record (
 2. 넣은 행이 0개면 기존 행을 읽는다. `operation`과 `request_hash`가 같으면 `order_id`의 주문을 200으로 준다. 다르면 422 `IDEMPOTENCY_KEY_REUSED`를 준다.
    여기서 끝난다.
 3. 사용자의 `cart` 행을 `SELECT ... FOR UPDATE`로 잠그고 항목을 읽는다. 항목이 없으면 409 `CART_EMPTY`로 롤백한다.
+   `expectedItems`가 있으면 항목의 상품 id와 수량이 그와 똑같은지 본다(순서는 무시한다). 다르면 409 `CART_CHANGED`로 롤백한다.
 4. 항목마다 상품 id 오름차순으로 재고를 예약한다(아래 "재고 예약"). 하나라도 실패하면 409 `OUT_OF_STOCK`으로 롤백한다.
 5. 주문을 `PENDING_PAYMENT`로, `payment_due_at = now() + 30분`으로 넣고 주문 항목을 복사해 넣는다.
 6. `idempotency_record.order_id`를 채운다.
@@ -461,6 +463,7 @@ update product
 | `orderName`                     | 첫 상품명과 "외 N건", 100자 이하                                                                                                                                                                                                                                             |
 | `amount`                        | 주문의 `total`. 주문을 만들 때 복사해 둔 금액이고 지금 상품 가격으로 다시 계산하지 않는다                                                                                                                                                                                    |
 | `customerName`, `customerEmail` | 사용자 정보. 토스가 결제 내역 메일을 보낸다                                                                                                                                                                                                                                  |
+| `paymentDueAt`                  | 주문의 결제 기한. 결제 페이지가 남은 시간을 보여 주고, 지나면 결제 버튼을 막는다                                                                                                                                                                                              |
 
 ### confirmPayment
 
