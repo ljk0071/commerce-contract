@@ -382,7 +382,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: 'code: CART_EMPTY, OUT_OF_STOCK 또는 CART_CHANGED'
+          description: 'code: CART_EMPTY, OUT_OF_STOCK(재고나 maxPerOrder보다 많은 수량), CART_CHANGED 또는 CONFLICT(결제하지 않은 주문이 이미 한도만큼 있음)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -470,7 +470,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: 'code: ORDER_NOT_PAYABLE 또는 PAYMENT_REJECTED'
+          description: 'code: ORDER_NOT_PAYABLE, PAYMENT_REJECTED 또는 CONFLICT(다른 요청이 이 주문을 처리하는 중)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -500,7 +500,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: 'code: ORDER_NOT_CANCELLABLE'
+          description: 'code: ORDER_NOT_CANCELLABLE 또는 CONFLICT(다른 요청이 이 주문을 처리하는 중)'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
