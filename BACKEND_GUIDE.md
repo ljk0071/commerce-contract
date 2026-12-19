@@ -25,7 +25,7 @@
 | DELETE | `/cart/items/{productId}`            | `removeCartItem`       | 세션, `X-XSRF-TOKEN`                    | 200 `CartResponse`                                  | 401 `UNAUTHORIZED`, 403 `FORBIDDEN`                                                                                                          |
 | DELETE | `/cart/items?productId=…`            | `removeCartItems`      | 세션, `X-XSRF-TOKEN`                    | 200 `CartResponse`                                  | 400 `VALIDATION_FAILED`, 401 `UNAUTHORIZED`, 403 `FORBIDDEN`                                                                                 |
 | GET    | `/orders`                            | `listOrders`           | 세션                                    | 200 `OrderPageResponse`                             | 401 `UNAUTHORIZED`                                                                                                                           |
-| POST   | `/orders`                            | `createOrder`          | 세션, `X-XSRF-TOKEN`, `Idempotency-Key` | 201 `OrderResponse`, 재전송이면 200 `OrderResponse` | 400, 401, 403 `FORBIDDEN`, 409 `CART_EMPTY`, `OUT_OF_STOCK`, `CART_CHANGED`, 422 `IDEMPOTENCY_KEY_REUSED`                                  |
+| POST   | `/orders`                            | `createOrder`          | 세션, `X-XSRF-TOKEN`, `Idempotency-Key` | 201 `OrderResponse`, 재전송이면 200 `OrderResponse` | 400, 401, 403 `FORBIDDEN`, 409 `CART_EMPTY`, `OUT_OF_STOCK`, `CART_CHANGED`, 422 `IDEMPOTENCY_KEY_REUSED`, 503                                  |
 | GET    | `/orders/{orderId}`                  | `getOrder`             | 세션                                    | 200 `OrderResponse`                                 | 401, 404 `NOT_FOUND`                                                                                                                         |
 | POST   | `/orders/{orderId}/payment/checkout` | `startPaymentCheckout` | 세션, `X-XSRF-TOKEN`                    | 200 `PaymentCheckoutResponse`                       | 401, 403 `FORBIDDEN`, 404, 409 `ORDER_NOT_PAYABLE`                                                                                           |
 | POST   | `/orders/{orderId}/payment/confirm`  | `confirmPayment`       | 세션, `X-XSRF-TOKEN`, `Idempotency-Key` | 200 `OrderResponse`                                 | 400, 401, 403 `FORBIDDEN`, 404, 409 `ORDER_NOT_PAYABLE` 또는 `PAYMENT_REJECTED`, 422 `PAYMENT_AMOUNT_MISMATCH` 또는 `IDEMPOTENCY_KEY_REUSED` |
@@ -142,7 +142,7 @@
 | `ORDER_NOT_CANCELLABLE`   | 409           | `SHIPPED`나 `DELIVERED`다                                                                               |
 | `IDEMPOTENCY_KEY_REUSED`  | 422           | 같은 키를 다른 요청 본문, 다른 주문, 다른 operation으로 보냈다                                          |
 | `OAUTH_CODE_INVALID`      | 400           | 소셜 로그인 1회용 코드가 없거나, 이미 썼거나, 60초가 지났다                                             |
-| `INTERNAL_ERROR`          | 500           | 그 밖의 서버 오류                                                                                       |
+| `INTERNAL_ERROR`          | 500, 503      | 그 밖의 서버 오류. `createOrder`의 503은 주문이 몰려 처리하지 못했다                                    |
 
 ## 인증
 
@@ -347,7 +347,11 @@ create table idempotency_record (
 
 `request_hash`는 파싱한 요청 DTO를 같은 `ObjectMapper`로 다시 직렬화한 바이트의 SHA-256이다. 행은 24시간 넘게 보관한다.
 
-`createOrder`는 다음 순서로 한 트랜잭션(`@Transactional`) 안에서 처리한다.
+`createOrder`는 트랜잭션을 열기 전에 차례를 기다린다. 한 서버가 동시에 10건만 처리하고 나머지는 온 순서대로 기다린다. 10초 안에 차례가 오지 않으면 503
+`INTERNAL_ERROR`와 이유를 담은 `detail`을 준다. 트랜잭션 안에서 기다리면 주문이 몰릴 때 커넥션 풀이 바닥나, 주문은 500이 되고 상품 조회까지 느려진다. 동시 처리 수는
+커넥션 풀보다 작게 둔다.
+
+차례가 되면 다음 순서로 한 트랜잭션 안에서 처리한다.
 
 1. `insert into idempotency_record (...) values (...) on conflict (user_id, idempotency_key) do nothing`을 실행한다. 같은 키의 다른
    트랜잭션이 진행 중이면 이 문장은 그 트랜잭션이 끝날 때까지 기다린다.
