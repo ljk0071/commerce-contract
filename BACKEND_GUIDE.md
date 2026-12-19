@@ -132,8 +132,8 @@
 | `NOT_FOUND`               | 404           | 자원이 없다. 다른 사용자의 주문도 404다                                                                 |
 | `UNSUPPORTED_REQUEST`     | 405, 406, 415 | 계약에 없는 HTTP 메서드, `Accept`, `Content-Type`으로 요청했다                                          |
 | `EMAIL_TAKEN`             | 409           | 가입한 이메일이다                                                                                       |
-| `CONFLICT`                | 409           | 다른 요청이 같은 자원을 먼저 바꿨다(낙관적 잠금). 다시 읽고 시도한다                                    |
-| `OUT_OF_STOCK`            | 409           | 지정 수량이나 주문 수량이 재고보다 많다                                                                 |
+| `CONFLICT`                | 409           | 다른 요청이 같은 자원을 먼저 바꿨거나(낙관적 잠금) 같은 주문을 처리하고 있다. `createOrder`에서는 결제하지 않은 주문이 5건이다 |
+| `OUT_OF_STOCK`            | 409           | 지정 수량이나 주문 수량이 재고보다 많다. `createOrder`에서는 수량이 `maxPerOrder`보다 많을 때도다       |
 | `CART_EMPTY`              | 409           | 빈 장바구니로 주문했다                                                                                  |
 | `CART_CHANGED`            | 409           | 주문의 `expectedItems`가 지금 장바구니와 다르다(다른 탭이나 기기에서 바꿨다)                            |
 | `ORDER_NOT_PAYABLE`       | 409           | `startPaymentCheckout`이나 `confirmPayment`를 받았는데 `PENDING_PAYMENT`가 아니거나 결제 기한이 지났다  |
@@ -306,6 +306,7 @@ form POST도 same-site 요청이 되어, 위의 SameSite 문제는 목 서버로
 - `CartItemResponse.maxQuantity`는 응답을 만들 때의 `min(stockQuantity, maxPerOrder)`다. 재고가 0이면 0이다. 장바구니 수량은 재고를 잡지 않으므로, 다른
   주문이 재고를 가져가면 다음 응답에서 `maxQuantity`가 `quantity`보다 작아질 수 있다. 그래도 `quantity`는 그대로 둔다.
 - 프론트엔드는 `maxQuantity`에서 수량 버튼을 멈춘다. 그 사이 재고가 줄면 `setCartItem`의 409 `OUT_OF_STOCK`이 여전히 마지막 검사다.
+- 담은 뒤 판매를 마친(삭제된) 상품은 응답에서 빠진다. `createOrder`도 그 항목을 없는 것으로 본다. 사용자가 볼 수도 지울 수도 없는 항목이 주문을 막지 않는다.
 - `removeCartItem`은 항목이 없어도 200과 현재 장바구니를 준다.
 - `removeCartItems`는 장바구니 화면의 "선택 삭제"가 부른다. `productId`를 `?productId={uuid}&productId={uuid}`처럼 되풀이해 받으므로
   `@RequestParam productId: List<UUID>`로 받는다. 비었거나, 100개를 넘거나, UUID 형식이 아닌 id가 있으면 400 `VALIDATION_FAILED`이고 아무것도 지우지 않는다.
@@ -352,9 +353,12 @@ create table idempotency_record (
    트랜잭션이 진행 중이면 이 문장은 그 트랜잭션이 끝날 때까지 기다린다.
 2. 넣은 행이 0개면 기존 행을 읽는다. `operation`과 `request_hash`가 같으면 `order_id`의 주문을 200으로 준다. 다르면 422 `IDEMPOTENCY_KEY_REUSED`를 준다.
    여기서 끝난다.
-3. 사용자의 `cart` 행을 `SELECT ... FOR UPDATE`로 잠그고 항목을 읽는다. 항목이 없으면 409 `CART_EMPTY`로 롤백한다.
+3. 사용자의 `cart` 행을 `SELECT ... FOR UPDATE`로 잠그고 항목을 읽는다. 판매를 마친 상품의 항목은 뺀다. 항목이 없으면 409 `CART_EMPTY`로 롤백한다.
    `expectedItems`가 있으면 항목의 상품 id와 수량이 그와 똑같은지 본다(순서는 무시한다). 다르면 409 `CART_CHANGED`로 롤백한다.
-4. 항목마다 상품 id 오름차순으로 재고를 예약한다(아래 "재고 예약"). 하나라도 실패하면 409 `OUT_OF_STOCK`으로 롤백한다.
+   기한이 남은 `PENDING_PAYMENT` 주문이 이미 5건이면 409 `CONFLICT`로 롤백한다. 결제하지 않은 주문도 재고를 잡으므로 한 사람이 재고를 묶어 두지 못하게 한다.
+   `cart` 행을 잠갔으므로 동시에 주문해도 5건을 넘지 않는다.
+4. 항목마다 상품 id 오름차순으로 수량이 지금의 `maxPerOrder` 이하인지 보고 재고를 예약한다(아래 "재고 예약"). 담은 뒤 한도가 줄었을 수 있다. 하나라도 실패하면 409
+   `OUT_OF_STOCK`으로 롤백한다.
 5. 주문을 `PENDING_PAYMENT`로, `payment_due_at = now() + 30분`으로 넣고 주문 항목을 복사해 넣는다.
 6. `idempotency_record.order_id`를 채운다.
 7. 장바구니 항목을 지운다.
@@ -393,20 +397,26 @@ update product
 
 `OrderStatus` enum이 상태마다 허용 행동 목록을 속성으로 가진다. 응답의 `allowedActions`와 결제, 취소 요청의 상태 검사가 모두 이 속성을 읽는다. 위 표가 그 값이다.
 
-결제, 취소, 만료는 주문 행을 잠그고 처리한다. 같은 주문에 세 요청이 동시에 와도 하나씩 처리된다.
+결제, 취소, 만료는 주문을 맡고 처리한다. 같은 주문에 세 요청이 동시에 와도 하나씩 처리된다.
 
-주문 조회 메서드에 `@Lock(LockModeType.PESSIMISTIC_WRITE)`를 붙이고, 주문 id와 사용자 id로 함께 조회한다. 남의 주문은 찾지 못하므로 404가 된다.
+- 맡는 일은 조건부 UPDATE 한 문장이다(`update orders set leased_until = :until where id = :id and (leased_until is null or leased_until <= :now)`).
+  바뀐 행이 0개면 다른 요청이 맡은 것이므로 잠시 뒤 다시 시도한다. 끝나면 비운다. 서버가 도중에 멈추면 2분 뒤에 풀린다.
+- 결제와 취소는 10초까지 기다리고, 그래도 맡지 못하면 409 `CONFLICT`다. 만료와 예약 작업은 1초만 기다리고 다음으로 미룬다. 조회가 다른 요청의 토스 호출을 기다리다 늦어지지 않는다.
+- 토스를 부르는 동안에는 트랜잭션을 열지 않는다. 행 잠금으로 막으면 토스 응답을 기다리는 동안 커넥션을 쥐어, 토스가 느려질 때 커넥션 풀이 바닥난다.
+- 상태를 바꾸는 트랜잭션은 주문 행을 `@Lock(LockModeType.PESSIMISTIC_WRITE)`로 잠그고 상태를 다시 본다. 토스 호출이 맡은 시간보다 길어진 경우의 방어선이다.
+- 주문은 맡기 전에 주문 id와 사용자 id로 함께 조회한다. 남의 주문은 찾지 못하므로 404가 된다.
 
 - `startPaymentCheckout`은 `PENDING_PAYMENT`이고 `payment_due_at > now()`일 때만 200이고, 상태를 바꾸지 않는다.
 - `confirmPayment`: 처리 순서, 토스 호출, 멱등 규칙은 "토스페이먼츠 결제" 절에 있다. 승인되면 `PAID`, `paid_at`과 `payment` 행을 쓴다. 이미 같은 `paymentKey`로
   `PAID`면 200과 현재 주문이다. 그 밖의 상태는 409 `ORDER_NOT_PAYABLE`이다.
     - `Idempotency-Key`가 없거나 UUID가 아니거나, `paymentKey`가 비었거나 200자를 넘거나, `tossOrderId`가 형식에 맞지 않거나, `amount`가 0 이상의 정수가
       아니면 400 `VALIDATION_FAILED`다.
-    - 409와 422로 끝나면 롤백하므로 키 행이 남지 않는다. 같은 키로 다시 보내면 처음부터 처리한다.
+    - 같은 주문을 다른 요청이 처리하고 있으면 409 `CONFLICT`다. 프론트엔드 실패 화면이 같은 요청을 다시 보낼 수 있게 한다.
+    - 409, 422, 500으로 끝나면 키 행이 남지 않는다. 같은 키로 다시 보내면 처음부터 처리한다.
 - `cancelOrder`: `CANCELLED`면 200과 현재 주문을 준다. `PENDING_PAYMENT`나 `PAID`면 `CANCELLED`, `cancelled_at`을 쓰고 재고를 돌려준다.
   `PAID`였다면 먼저 토스 결제 취소 API로 환불하고, 환불이 실패하면 아무것도 바꾸지 않는다("결제한 주문 취소와 환불"). `SHIPPED`, `DELIVERED`는 409
   `ORDER_NOT_CANCELLABLE`이다.
-- 다른 사용자의 주문은 잠그기 전 조회에서 걸러 404를 준다.
+- 다른 사용자의 주문은 맡기 전 조회에서 걸러 404를 준다.
 - `paymentDueAt`은 `PENDING_PAYMENT`일 때만 값이 있고 그 밖에는 `null`이다.
 
 ## 토스페이먼츠 결제
@@ -467,7 +477,8 @@ update product
 
 ### confirmPayment
 
-계약이 정한 순서를 그대로 따른다. 주문 행을 `@Lock(LockModeType.PESSIMISTIC_WRITE)`로 잠그고 처리하므로, 같은 주문의 승인, 취소, 만료가 동시에 와도 하나씩 처리된다.
+계약이 정한 순서를 그대로 따른다. 주문을 맡고 처리하므로("주문 상태"), 같은 주문의 승인, 취소, 만료가 동시에
+와도 하나씩 처리된다. 1~5가 한 트랜잭션, 7이 다음 트랜잭션이고, 그 사이의 토스 호출은 트랜잭션 밖이다.
 
 1. `Idempotency-Key`를 `operation = CONFIRM_PAYMENT`로 `idempotency_record`에 넣는다. `request_hash`는 경로의 `orderId`와 본문을 함께
    해시한다. 같은 키, 같은 본문이면 기록된 주문을 200으로 준다. 같은 키에 다른 본문이나 다른 주문이면 422 `IDEMPOTENCY_KEY_REUSED`다.
@@ -476,16 +487,16 @@ update product
 3. `PENDING_PAYMENT`가 아니거나 `payment_due_at <= now()`면 409 `ORDER_NOT_PAYABLE`이다. 토스를 부르지 않는다.
 4. `tossOrderId`가 저장한 값과 다르거나 `amount`가 주문 `total`과 다르면 422 `PAYMENT_AMOUNT_MISMATCH`다. 토스를 부르지 않는다. 브라우저 콘솔에서 위젯 금액을
    바꾸면 토스 인증은 바뀐 금액으로 끝나고 `successUrl`에도 그 금액이 온다. 이 검사가 그 결제를 막는 유일한 곳이다. 토스 승인 API는 인증 때와 다른 금액만 막는다.
-5. 토스를 부르기 전에 승인 시도를 별도 트랜잭션(`@Transactional(propagation = Propagation.REQUIRES_NEW)`)으로 먼저 커밋한다(`payment` 행에
+5. 토스를 부르기 전에 승인 시도를 1의 키 행과 함께 먼저 커밋한다(`payment` 행에
    `payment_key`, `toss_order_id`, `amount`, 상태 `CONFIRMING`). 응답을 받기 전에 서버가 죽어도 어떤 `paymentKey`를 승인하려 했는지 남기기 위해서다.
 6. `POST https://api.tosspayments.com/v1/payments/confirm`에 `{paymentKey, orderId: tossOrderId, amount}
    `를 보낸다. 헤더는 인증 헤더, `Content-Type: application/json`, 토스용 `Idempotency-Key`다(아래).
 7. 200이고 응답 `status`가 `DONE`이면 주문을 `PAID`로, `paid_at`을 지금으로 바꾸고 `payment` 행에 `method`, `approvedAt`, `receipt.url`을 적는다.
    응답의 `OrderResponse.payment`가 이 값이다.
 8. 200이지만 `status`가 `DONE`이 아니면(가상계좌의 `WAITING_FOR_DEPOSIT`) 그 결제를 바로 토스 취소 API로 취소하고 409 `PAYMENT_REJECTED`를 준다. 이 서비스는
-   입금을 기다리는 결제수단을 받지 않는다. 운영 계약 뒤에는 결제 어드민에서 가상계좌를 결제 UI에서 빼 둔다.
+   입금을 기다리는 결제수단을 받지 않는다. 취소를 확인하지 못하면 거절로 끝내지 않는다. `CONFIRMING`으로 두고 500 `INTERNAL_ERROR`를 주면 예약 작업이 다시 조회해 취소한다. 거절로 끝내면 나중에 입금된 돈을 아무도 돌려주지 않는다. 운영 계약 뒤에는 결제 어드민에서 가상계좌를 결제 UI에서 빼 둔다.
 9. 토스가 4xx와 `{code, message}`로 거절하면 409 `PAYMENT_REJECTED`다. `detail`은 토스 `message` 그대로, 확장 필드 `tossCode`는 토스 `code`다(예
-   `REJECT_CARD_COMPANY`, `NOT_FOUND_PAYMENT_SESSION`). 주문은 `PENDING_PAYMENT`로 남고, 1에서 넣은 키 행은 롤백되어 남지 않는다. 프론트엔드는 실패
+   `REJECT_CARD_COMPANY`, `NOT_FOUND_PAYMENT_SESSION`). 주문은 `PENDING_PAYMENT`로 남고, 1에서 넣은 키 행은 지운다. 서버가 도중에 멈춰 `order_id` 없이 남은 키 행은, 같은 요청이 다시 오면 처음부터 처리한다. 프론트엔드는 실패
    화면에 `detail`과 "오류 코드 {tossCode}"를 보여 주고 다시 결제하게 한다.
 
 토스 식별자(`paymentKey`, 거래 키, 영수증 키)는 내용을 해석하지 않는 문자열이다. 대소문자를 구분하는 `varchar(200)` ASCII 열에 받은 그대로 저장하고, 접두사나 정규식으로 검사하지
@@ -497,9 +508,11 @@ update product
 유효하다.
 
 - 승인에는 `paymentKey`에서 만든 키를 쓴다(예 `"confirm:" + paymentKey`의 SHA-256 16진수). 같은 결제를 다시 승인해도 키가 같으므로 토스는 두 번 승인하지 않는다.
-- 취소에는 `"cancel:" + paymentKey`로 같은 방식의 키를 쓴다. 환불이 두 번 나가지 않는다.
+- 취소에는 먼저 `"cancel:" + paymentKey`로 같은 방식의 키를 쓴다. 토스는 같은 키에 오류 응답도 그대로 돌려주므로, 한 번 거절되거나 5xx를 받은 키로는 다시 보내도 취소되지
+  않는다. 4xx나 5xx를 받으면 결제를 조회하고, 아직 취소되지 않았을 때만 새 키로 한 번 더 보낸다. `cancelAmount` 없는 전액 취소라서 두 번 처리돼도
+  `ALREADY_CANCELED_PAYMENT`가 올 뿐 환불이 두 번 나가지 않는다. 응답이 없었으면 아직 처리 중일 수 있으므로 새 키를 쓰지 않는다.
 - 우리 계약의 `Idempotency-Key`(프론트엔드가 보내는 UUID)와는 다른 값이다. 우리 키는 우리 API의 재전송을, 토스 키는 토스 API의 재전송을 막는다.
-- 토스는 키를 바꿔 같은 요청을 다시 보내는 것을 위험하다고 적어 둔다. 오류가 나면 같은 키로 다시 보내거나 결제를 조회한다. 첫 요청이 아직 처리 중이면 409
+- 토스는 키를 바꿔 같은 요청을 다시 보내는 것을 위험하다고 적어 둔다. 승인은 키를 바꾸지 않는다. 오류가 나면 같은 키로 다시 보내거나 결제를 조회한다. 첫 요청이 아직 처리 중이면 409
   `IDEMPOTENT_REQUEST_PROCESSING`이 오고, 잠시 뒤 같은 키로 다시 보내면 된다.
 
 ### 타임아웃과 응답을 못 받은 승인
@@ -511,7 +524,9 @@ update product
   `로 적는다. `ABORTED`, `EXPIRED`이거나 결제가 없으면 주문은 `PENDING_PAYMENT`로 둔다.
 - 주문번호로 조회하는 `GET /v1/payments/orders/{orderId}`는 주문서형 시크릿 키(`test_gsk`, `live_gsk`)로는 부를 수 없다(API 개별 연동 키가 필요하다). 그래서
   5번에서 저장한 `paymentKey`로 조회한다.
+- 응답을 못 받은 뒤 다시 보낸 요청이 4xx로 거절돼도 거절로 끝내지 않고 조회한다. 앞 요청이 승인됐을 수 있다.
 - 다시 보내거나 조회해도 결과를 모르면 500 `INTERNAL_ERROR`를 준다. 프론트엔드 실패 화면이 "결제 승인 다시 요청"으로 같은 `successUrl`을 다시 열고, 같은 키로 다시 온다.
+- 로그, 예외 메시지, span에 `paymentKey`를 남기지 않는다. 조회와 취소는 URL에 `paymentKey`가 있으므로 HTTP 클라이언트가 만드는 예외 메시지에서 URL을 뺀다.
 - `CONFIRMING`에 머문 `payment` 행은 예약 작업이 위 방법으로 정리한다. 토스는 인증 뒤 10분 안에 승인하지 않은 결제를 만료시킨다.
 - 결제 기한 만료 작업은 `CONFIRMING` 행이 있는 주문을 바로 취소하지 않는다. 먼저 조회해 `DONE`이면 `PAID`로 적거나(그 뒤에는 취소 규칙대로 환불한다) 승인 안 된 것을 확인한 뒤 취소한다.
   그러지 않으면 돈은 빠져나갔는데 주문은 취소된 상태가 생긴다.
@@ -520,10 +535,14 @@ update product
 
 ### 결제한 주문 취소와 환불
 
-- `cancelOrder`가 `PAID` 주문을 받으면 잠근 상태에서 먼저 `POST https://api.tosspayments.com/v1/payments/{paymentKey}/cancel`에 `
-  {cancelReason}`을 보낸다. `cancelAmount`를 빼면 전액 취소다. 헤더에는 위의 취소용 토스 `Idempotency-Key`를 넣는다.
-- 환불이 성공하거나 `ALREADY_CANCELED_PAYMENT`가 오면 주문을 `CANCELLED`로 바꾸고 재고를 돌려준다.
-- 환불이 실패하면 주문을 `PAID`로 두고 500 `INTERNAL_ERROR`와 이유를 담은 `detail`을 준다. 환불 없이 취소만 되는 상태를 만들지 않는다.
+- `cancelOrder`가 `PAID` 주문을 받으면 `payment` 행을 `REFUNDING`으로 먼저 커밋한다. 환불된 뒤 서버가 멈추거나 커밋이 실패해도 어떤 환불을 요청했는지 남는다.
+- 그 뒤 트랜잭션 밖에서 `POST https://api.tosspayments.com/v1/payments/{paymentKey}/cancel`에 `{cancelReason}`을 보낸다. `cancelAmount`를 빼면
+  전액 취소다. 헤더에는 위의 취소용 토스 `Idempotency-Key`를 넣는다.
+- 환불이 성공하거나 `ALREADY_CANCELED_PAYMENT`가 오면 한 트랜잭션에서 `payment`와 주문을 `CANCELLED`로 바꾸고 재고를 돌려준다.
+- 토스가 4xx로 거절하고 조회해도 취소되지 않았으면 `payment`를 `DONE`으로 되돌리고 주문은 `PAID`로 둔다. 500 `INTERNAL_ERROR`와 이유를 담은 `detail`을 준다. 환불 없이 취소만 되는 상태를 만들지
+  않는다.
+- 타임아웃, 연결 오류, 토스 5xx면 환불됐는지 모른다. `REFUNDING`으로 두고 500 `INTERNAL_ERROR`를 준다. 주문은 `PAID`로 보인다.
+- 예약 작업은 60초마다 `REFUNDING` 행을 찾아 위의 토스 `Idempotency-Key` 규칙대로 다시 환불하고, 위와 같이 주문 취소까지 끝낸다.
 - 가상계좌 환불은 `refundReceiveAccount`가 필요하지만 가상계좌를 받지 않으므로 다루지 않는다.
 
 ### 영수증과 결제 정보
@@ -554,12 +573,12 @@ update product
 
 결제 기한은 주문 생성 시각에서 30분이다.
 
-- `@Scheduled(fixedDelay = 60_000)` 작업이 `status = 'PENDING_PAYMENT' and payment_due_at <= now()`인 주문을 찾는다. 주문마다 트랜잭션
-  하나에서 행을 잠그고, 상태와 기한을 다시 확인하고, `CANCELLED`로 바꾸고, 재고를 돌려준다. 승인 중(`CONFIRMING`)인 결제가 있는 주문은 토스에 먼저 조회한다("타임아웃과 응답을 못 받은
+- `@Scheduled(fixedDelay = 60_000)` 작업이 `status = 'PENDING_PAYMENT' and payment_due_at <= now()`인 주문을 찾는다. 주문마다
+  맡은 뒤 상태와 기한을 다시 확인하고, `CANCELLED`로 바꾸고, 재고를 돌려준다. 승인 중(`CONFIRMING`)인 결제가 있는 주문은 토스에 먼저 조회한다("타임아웃과 응답을 못 받은
   승인").
 - `getOrder`, `listOrders`, `startPaymentCheckout`, `confirmPayment`, `cancelOrder`는 기한이 지난 `PENDING_PAYMENT` 주문을 만나면 같은
   만료 처리를 먼저 하고 응답한다. 계약(`OrderResponse.paymentDueAt`)이 이 규칙을 정한다. 응답의 `PENDING_PAYMENT` 주문은 항상 `paymentDueAt`이 미래이고,
-  `allowedActions`의 `PAY`가 실제로 성공한다.
+  `allowedActions`의 `PAY`가 실제로 성공한다. 다른 요청이 그 주문을 처리하고 있을 때만 예외다. 그때는 만료를 미루고 지금 상태로 응답한다.
 - 목 서버는 모든 요청 앞에서 만료 처리를 한다. 그래서 목 서버에서는 만료로 돌아온 재고가 `getProduct`와 `setCartItem`에 바로 보인다. 백엔드는 이 두 경로에서 예약 작업 주기(60초)만큼
   늦을 수 있고, 계약은 이를 허용한다.
 
@@ -633,6 +652,6 @@ update product
 | `page.number`는 0부터, `totalPages`는 정확하다                                                                 | `ExhaustedOnlyAtEnd`, `ContiguousPages`      | `InfiniteFeed.cfg`                            |
 
 `InfiniteFeed` 모델은 같은 조건이면 서버가 늘 같은 순서로 상품을 준다고 가정한다. 동점 기준이 없는 정렬은 이 가정을 깬다. `Checkout` 모델은 서버 액션 하나를 원자적 단계 하나로 본다. 위의
-트랜잭션과 잠금 규칙이 그 가정을 지킨다.
+트랜잭션과 맡기 규칙이 그 가정을 지킨다.
 
 `setCartItem`의 값 지정 규칙에는 따로 속성이 없다. 모델에서 같은 지정을 다시 받으면 상태가 바뀌지 않는다.
