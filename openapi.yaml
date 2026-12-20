@@ -701,14 +701,14 @@ components:
       type: object
       required: [ email, password, name ]
       properties:
-        email: { type: string, format: email, maxLength: 254 }
+        email: { type: string, format: email, minLength: 1, maxLength: 254 }
         password: { type: string, minLength: 8, maxLength: 64 }
         name: { type: string, minLength: 1, maxLength: 30, pattern: '^(?![ \t\r\n]+$)[\s\S]*$', description: '공백(스페이스, 탭, 줄바꿈)만으로 된 값은 받지 않는다' }
     LoginRequest:
       type: object
       required: [ email, password ]
       properties:
-        email: { type: string, format: email }
+        email: { type: string, format: email, minLength: 1 }
         password: { type: string }
     AuthResponse:
       type: object
