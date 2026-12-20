@@ -169,6 +169,7 @@
 - **세션 직렬화.** 세션 값은 JSON으로 저장한다(`springSessionDefaultRedisSerializer` 빈, `SecurityJacksonModules`). JDK 직렬화는 클래스가
   바뀌는 배포에서 기존 세션을 읽지 못한다.
 - 비밀번호는 `BCryptPasswordEncoder`로 저장한다. 없는 이메일과 틀린 비밀번호는 같은 401 `INVALID_CREDENTIALS`와 같은 `detail`을 준다.
+- 빈 이메일은 400 `VALIDATION_FAILED`다. Bean Validation의 `@Email`은 빈 문자열을 통과시키므로 계약에 `minLength: 1`을 함께 둔다.
 - 이메일은 소문자로 바꿔 저장하고 비교한다. 탈퇴하지 않은 회원끼리 유일하다(부분 유일 인덱스). 동시에 같은 이메일로 가입하면 유일 제약 위반을 409
   `EMAIL_TAKEN`으로 바꾼다.
 - **Next.js.** 브라우저 요청의 `Cookie`와 `X-XSRF-TOKEN`을 그대로 넘기고, 응답의 `Set-Cookie`를 그대로 돌려준다. 서버에서 쿠키의 `XSRF-TOKEN`을
@@ -566,12 +567,13 @@ update product
 목 서버는 `MOCK_TOSS`로 토스 쪽을 고른다.
 
 - `sandbox`(`npm run dev:all`의 기본): 문서용 공개 테스트 키로 실제 토스 테스트 API의 승인과 취소를 부른다. `MOCK_TOSS_CLIENT_KEY`,
-  `MOCK_TOSS_SECRET_KEY`로 내 테스트 키를 쓸 수 있다. 위의 승인 순서, 토스 `Idempotency-Key`, 환불, 5xx 처리를 따른다. 응답을 못 받은 승인의 정리 작업과
-  `CONFIRMING` 기록은 없다.
+  `MOCK_TOSS_SECRET_KEY`로 내 테스트 키를 쓸 수 있다. 위의 승인 순서, 토스 `Idempotency-Key`, 재전송과 조회, 환불, 5xx 처리를 따른다. 결과를 모르는 승인과
+  환불을 나중에 마무리하는 정리 작업은 없고, `CONFIRMING`과 `REFUNDING`도 기록하지 않는다. 결과를 모르면 백엔드처럼 500으로 답하고, 같은 요청을 다시 보내야 끝난다.
 - `fake`(Playwright): 네트워크를 쓰지 않는다. 어떤 `paymentKey`든 카드 결제로 승인하고, `fail_`로 시작하는 `paymentKey`는 `REJECT_CARD_PAYMENT`로
-  거절한다. `refund_fail_`로 시작하는 `paymentKey`의 환불은 `FAILED_INTERNAL_SYSTEM_PROCESSING`으로 실패한다.
+  거절한다. `refund_fail_`로 시작하는 `paymentKey`의 환불은 `NOT_CANCELABLE_PAYMENT`로 거절한다.
 
-목 서버의 오류 `detail`은 같은 상황에서 백엔드와 같은 문장을 쓴다. 문구를 바꿀 때는 둘을 함께 바꾼다.
+목 서버의 오류 `detail`은 같은 상황에서 백엔드와 같은 문장을 쓴다. 문구를 바꿀 때는 둘을 함께 바꾼다. `errors[].message`는 다를 수 있다.
+목 서버는 본문의 정수 자리에 온 `"3"`과 `1.5`를 400으로 거절한다. 백엔드는 3과 1로 읽는다. 계약은 정수만 허용하므로 클라이언트는 정수를 보낸다.
 
 ## 결제 기한 만료
 
@@ -583,8 +585,8 @@ update product
 - `getOrder`, `listOrders`, `startPaymentCheckout`, `confirmPayment`, `cancelOrder`는 기한이 지난 `PENDING_PAYMENT` 주문을 만나면 같은
   만료 처리를 먼저 하고 응답한다. 계약(`OrderResponse.paymentDueAt`)이 이 규칙을 정한다. 응답의 `PENDING_PAYMENT` 주문은 항상 `paymentDueAt`이 미래이고,
   `allowedActions`의 `PAY`가 실제로 성공한다. 다른 요청이 그 주문을 처리하고 있을 때만 예외다. 그때는 만료를 미루고 지금 상태로 응답한다.
-- 목 서버는 모든 요청 앞에서 만료 처리를 한다. 그래서 목 서버에서는 만료로 돌아온 재고가 `getProduct`와 `setCartItem`에 바로 보인다. 백엔드는 이 두 경로에서 예약 작업 주기(60초)만큼
-  늦을 수 있고, 계약은 이를 허용한다.
+- 목 서버는 모든 요청 앞에서 모든 사용자의 주문에 만료 처리를 한다. 그래서 만료로 돌아온 재고가 어디서나 바로 보인다. 백엔드는 다른 사용자의 주문이 만료된 재고를 예약 작업 주기(60초)만큼
+  늦게 돌려줄 수 있다. 재고를 읽는 `getProduct`, `listProducts`, `getCart`, `setCartItem`, `createOrder`가 모두 그렇고, 계약은 이를 허용한다.
 
 ## 호환성 확인
 
