@@ -12,9 +12,11 @@
 
 | 메서드 | 경로                                 | operationId            | 인증                                    | 성공                                                | 오류 `code`                                                                                                                                  |
 |--------|--------------------------------------|------------------------|-----------------------------------------|-----------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| POST   | `/auth/signup/email`                 | `requestSignupEmail`   | `X-XSRF-TOKEN`                          | 202                                                 | 400 `VALIDATION_FAILED`, 403 `FORBIDDEN`, 409 `EMAIL_TAKEN`, 429 `TOO_MANY_REQUESTS`                                                         |
+| POST   | `/auth/signup/email`                 | `requestSignupEmail`   | `X-XSRF-TOKEN`                          | 202                                                 | 400 `VALIDATION_FAILED`, 403 `FORBIDDEN`, 429 `TOO_MANY_REQUESTS`                                                                            |
 | POST   | `/auth/signup`                       | `signup`               | `X-XSRF-TOKEN`                          | 201 `AuthResponse`                                  | 400 `VALIDATION_FAILED` 또는 `SIGNUP_TOKEN_INVALID`, 403 `FORBIDDEN`, 409 `EMAIL_TAKEN`                                                      |
 | POST   | `/auth/login`                        | `login`                | `X-XSRF-TOKEN`                          | 200 `AuthResponse`                                  | 400 `VALIDATION_FAILED`, 401 `INVALID_CREDENTIALS`, 403 `FORBIDDEN`, 429 `TOO_MANY_REQUESTS`                                                 |
+| POST   | `/auth/password-reset/email`         | `requestPasswordResetEmail` | `X-XSRF-TOKEN`                          | 202                                                 | 400 `VALIDATION_FAILED`, 403 `FORBIDDEN`, 429 `TOO_MANY_REQUESTS`                                                                            |
+| POST   | `/auth/password-reset`               | `resetPassword`        | `X-XSRF-TOKEN`                          | 204                                                 | 400 `VALIDATION_FAILED` 또는 `PASSWORD_RESET_TOKEN_INVALID`, 403 `FORBIDDEN`                                                                   |
 | POST   | `/auth/oauth/token`                  | `exchangeOAuthCode`    | `X-XSRF-TOKEN`                          | 200 `AuthResponse`                                  | 400 `OAUTH_CODE_INVALID` 또는 `VALIDATION_FAILED`, 403 `FORBIDDEN`                                                                           |
 | POST   | `/auth/logout`                       | `logout`               | `X-XSRF-TOKEN`                          | 204                                                 | 403 `FORBIDDEN`                                                                                                                              |
 | GET    | `/me`                                | `getMe`                | 세션                                    | 200 `UserResponse`                                  | 401 `UNAUTHORIZED`                                                                                                                           |
@@ -134,6 +136,7 @@
 | `UNSUPPORTED_REQUEST`     | 405, 406, 415 | 계약에 없는 HTTP 메서드, `Accept`, `Content-Type`으로 요청했다                                          |
 | `EMAIL_TAKEN`             | 409           | 가입한 이메일이다                                                                                       |
 | `SIGNUP_TOKEN_INVALID`    | 400           | 가입 확인 메일의 token이 없는 값이거나, 이미 썼거나, 10분이 지났다                                      |
+| `PASSWORD_RESET_TOKEN_INVALID` | 400      | 비밀번호 재설정 메일의 token이 없는 값이거나, 이미 썼거나, 10분이 지났다                                |
 | `CONFLICT`                | 409           | 다른 요청이 같은 자원을 먼저 바꿨거나(낙관적 잠금) 같은 주문을 처리하고 있다. `createOrder`에서는 결제하지 않은 주문이 5건이다 |
 | `OUT_OF_STOCK`            | 409           | 지정 수량이나 주문 수량이 재고보다 많다. `createOrder`에서는 수량이 `maxPerOrder`보다 많을 때도다       |
 | `CART_EMPTY`              | 409           | 빈 장바구니로 주문했다                                                                                  |
@@ -144,7 +147,7 @@
 | `ORDER_NOT_CANCELLABLE`   | 409           | `SHIPPED`나 `DELIVERED`다                                                                               |
 | `IDEMPOTENCY_KEY_REUSED`  | 422           | 같은 키를 다른 요청 본문, 다른 주문, 다른 operation으로 보냈다                                          |
 | `OAUTH_CODE_INVALID`      | 400           | 소셜 로그인 1회용 코드가 없거나, 이미 썼거나, 60초가 지났다                                             |
-| `TOO_MANY_REQUESTS`       | 429           | 같은 이메일로 로그인이나 가입 확인 메일을 너무 많이 요청했다. `Retry-After`초 뒤에 다시 할 수 있다      |
+| `TOO_MANY_REQUESTS`       | 429           | 같은 이메일로 로그인, 가입 확인 메일, 비밀번호 재설정 메일을 너무 많이 요청했다. `Retry-After`초 뒤에 다시 할 수 있다      |
 | `INTERNAL_ERROR`          | 500, 503      | 그 밖의 서버 오류. `createOrder`의 503은 주문이 몰려 처리하지 못했다                                    |
 
 ## 인증
@@ -161,6 +164,10 @@
 - **가입.** 이메일을 먼저 확인한다. `requestSignupEmail`은 회원을 만들지 않고 `{프론트엔드 origin}/signup?token=...` 링크를 메일로 보낸다. 링크를 연 화면이
   token과 비밀번호, 이름을 `signup`으로 보내면 메일을 받은 주소로 회원을 만든다. 그래서 남의 이메일로는 가입할 수 없다. token은 10분 동안 한 번만 쓸 수 있고
   (Spring Security `JdbcOneTimeTokenService`), 메일은 같은 이메일로 3번까지 이어서 요청할 수 있다. 링크의 origin은 요청 헤더가 아니라 설정에서 읽는다.
+  이미 가입한 이메일이어도 응답은 같은 202이고, 메일 내용만 다르다. 그래서 메일함의 주인만 가입 여부를 안다. `signup`의 409 `EMAIL_TAKEN`은 메일을 받은 사람에게만 나온다.
+- **비밀번호 재설정.** `requestPasswordResetEmail`이 `{프론트엔드 origin}/password-reset?token=...` 링크를 메일로 보내고, `resetPassword`가 token과 새 비밀번호를 받아
+  바꾼다. 가입하지 않은 이메일과 소셜 로그인으로만 가입한 이메일에도 같은 202로 답하고, 링크 대신 안내를 메일로 보낸다. token은 가입용과 바꿔 쓸 수 없다. 바꾸면 기존 세션이 모두
+  끝나고, 자동으로 로그인시키지 않는다.
 - 직접 만든 로그인 엔드포인트에서는 Spring Security가 (1), (2)를 해 주지 않는다. Spring Security 6부터 `SessionManagementFilter`가 기본으로 빠지고,
   `SessionAuthenticationStrategy`는 인증 필터(formLogin 등)만 부르기 때문이다. `ChangeSessionIdAuthenticationStrategy`와
   `CsrfAuthenticationStrategy`를 직접 부른 뒤 `SecurityContextRepository.saveContext`로 저장한다.
