@@ -147,7 +147,7 @@
 | `ORDER_NOT_CANCELLABLE`   | 409           | `SHIPPED`나 `DELIVERED`다                                                                               |
 | `IDEMPOTENCY_KEY_REUSED`  | 422           | 같은 키를 다른 요청 본문, 다른 주문, 다른 operation으로 보냈다                                          |
 | `OAUTH_CODE_INVALID`      | 400           | 소셜 로그인 1회용 코드가 없거나, 이미 썼거나, 60초가 지났다                                             |
-| `TOO_MANY_REQUESTS`       | 429           | 같은 이메일로 로그인, 가입 확인 메일, 비밀번호 재설정 메일을 너무 많이 요청했다. `Retry-After`초 뒤에 다시 할 수 있다      |
+| `TOO_MANY_REQUESTS`       | 429           | 같은 이메일로 로그인이나 메일을, 또는 같은 IP로 메일을 너무 많이 요청했다. `Retry-After`초 뒤에 다시 할 수 있다      |
 | `INTERNAL_ERROR`          | 500, 503      | 그 밖의 서버 오류. `createOrder`의 503은 주문이 몰려 처리하지 못했다                                    |
 
 ## 인증
@@ -157,7 +157,9 @@
 - **세션 쿠키.** 이름은 `SESSION`이고 `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`다. 30분 동안 요청이 없으면 끝난다. 계속 써도 세션을 만든 지
   12시간이 지나면 끝나고, 다음 요청이 401 `UNAUTHORIZED`가 된다. 로컬(http)에서만 `Secure`를 끈다.
 - **로그인 횟수 제한.** 같은 이메일(대소문자와 앞뒤 공백은 무시)로 10번까지 이어서 시도할 수 있고, 1분에 1번씩 다시 생긴다. 성공한 로그인도 센다.
-  넘으면 비밀번호가 맞아도 429 `TOO_MANY_REQUESTS`와 `Retry-After`다. IP별 제한은 백엔드가 아니라 앞단(Cloudflare)에서 한다.
+  넘으면 비밀번호가 맞아도 429 `TOO_MANY_REQUESTS`와 `Retry-After`다. 로그인의 IP별 제한은 백엔드가 아니라 앞단(Cloudflare)에서 한다.
+- **메일의 IP별 제한.** 이메일을 바꿔 가며 메일을 계속 보내지 못하게, 가입 확인 메일과 비밀번호 재설정 메일을 같은 IP로 각각 1시간에 10번까지 받는다(이메일별 제한과 따로 센다).
+  IP는 Next.js가 보낸 `X-Forwarded-For`에서 읽는다. IPv6는 한 사람이 주소를 바꿔 쓸 수 있어 앞 64비트가 같으면 같은 IP로 본다. 앞단의 경로별 제한은 Server Action을 다른 경로로 보내면 피할 수 있어 여기서 센다.
 - **로그인.** `login`, `signup`, `exchangeOAuthCode`는 성공하면 세 가지를 한다. (1) 세션 id를 바꾼다(세션 고정 공격 방지). (2) CSRF 토큰을
   새로 만든다. (3) `SecurityContext`를 세션에 저장한다. 응답 본문은 `AuthResponse { user }`이고, 세션과 CSRF 토큰은 `Set-Cookie`로 간다.
   `signup`은 가입과 동시에 로그인한다.
@@ -168,6 +170,8 @@
 - **비밀번호 재설정.** `requestPasswordResetEmail`이 `{프론트엔드 origin}/password-reset?token=...` 링크를 메일로 보내고, `resetPassword`가 token과 새 비밀번호를 받아
   바꾼다. 가입하지 않은 이메일과 소셜 로그인으로만 가입한 이메일에도 같은 202로 답하고, 링크 대신 안내를 메일로 보낸다. token은 가입용과 바꿔 쓸 수 없다. 바꾸면 기존 세션이 모두
   끝나고, 자동으로 로그인시키지 않는다.
+- **메일 token의 이메일.** `readSignupToken`과 `readPasswordResetToken`은 token을 쓰지 않고 그 token을 보낸 이메일만 답한다. 비밀번호를 정하는 화면에 이메일 칸이 없으면
+  암호 앱이 다른 칸(이름)을 아이디로 저장하기 때문이다. 이메일을 링크에 넣지 않는 것은 접속 기록에 남고, 남이 바꿔 넣을 수 있어서다.
 - 직접 만든 로그인 엔드포인트에서는 Spring Security가 (1), (2)를 해 주지 않는다. Spring Security 6부터 `SessionManagementFilter`가 기본으로 빠지고,
   `SessionAuthenticationStrategy`는 인증 필터(formLogin 등)만 부르기 때문이다. `ChangeSessionIdAuthenticationStrategy`와
   `CsrfAuthenticationStrategy`를 직접 부른 뒤 `SecurityContextRepository.saveContext`로 저장한다.
@@ -217,6 +221,7 @@ Spring Security `oauth2Login`의 기본 경로를 그대로 쓴다. 브라우저
 | `Host`              | 백엔드 주소. Next.js가 바꾼다                                                                                                        |
 | `X-Forwarded-Host`  | 브라우저가 보낸 `Host`. 포트도 들어 있다(`localhost:3000`)                                                                           |
 | `X-Forwarded-Proto` | 앞단 프록시가 보낸 값을 그대로 넘긴다. Cloudflare 터널은 `https`를 보낸다. 로컬 `http://localhost:3000`에서는 없으므로 `http`가 된다 |
+| `X-Forwarded-For`   | 접속자의 IP. 메일을 요청할 때 Next.js 서버가 Cloudflare의 `CF-Connecting-IP`로 넣는다. Worker가 보내는 요청에는 Cloudflare가 접속자 IP를 실어 주지 않는다. 로컬에서는 보내지 않는다 |
 | `X-Forwarded-Port`  | 보내지 않는다. 포트는 `X-Forwarded-Host`에서 읽힌다                                                                                  |
 | `Cookie`, 요청 본문 | 그대로 넘긴다. POST 본문도 넘긴다                                                                                                    |
 | `X-XSRF-TOKEN`      | 그대로 넘긴다. 상태를 바꾸는 요청의 CSRF 토큰이다                                                                                    |
