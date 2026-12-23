@@ -147,7 +147,8 @@
 | `ORDER_NOT_CANCELLABLE`   | 409           | `SHIPPED`나 `DELIVERED`다                                                                               |
 | `IDEMPOTENCY_KEY_REUSED`  | 422           | 같은 키를 다른 요청 본문, 다른 주문, 다른 operation으로 보냈다                                          |
 | `OAUTH_CODE_INVALID`      | 400           | 소셜 로그인 1회용 코드가 없거나, 이미 썼거나, 60초가 지났다                                             |
-| `TOO_MANY_REQUESTS`       | 429           | 같은 이메일로 로그인이나 메일을, 또는 같은 IP로 메일을 너무 많이 요청했다. `Retry-After`초 뒤에 다시 할 수 있다      |
+| `TOO_MANY_REQUESTS`       | 429           | 같은 이메일로 로그인이나 메일을 너무 많이 요청했다. `Retry-After`초 뒤에 다시 할 수 있다                |
+| `HUMAN_CHECK_REQUIRED`    | 429           | 같은 IP로 메일을 너무 많이 요청했다. `humanCheckSiteKey`로 Turnstile 위젯을 그려 받은 `humanCheckToken`을 넣으면 바로 다시 할 수 있다 |
 | `INTERNAL_ERROR`          | 500, 503      | 그 밖의 서버 오류. `createOrder`의 503은 주문이 몰려 처리하지 못했다                                    |
 
 ## 인증
@@ -158,8 +159,12 @@
   12시간이 지나면 끝나고, 다음 요청이 401 `UNAUTHORIZED`가 된다. 로컬(http)에서만 `Secure`를 끈다.
 - **로그인 횟수 제한.** 같은 이메일(대소문자와 앞뒤 공백은 무시)로 10번까지 이어서 시도할 수 있고, 1분에 1번씩 다시 생긴다. 성공한 로그인도 센다.
   넘으면 비밀번호가 맞아도 429 `TOO_MANY_REQUESTS`와 `Retry-After`다. 로그인의 IP별 제한은 백엔드가 아니라 앞단(Cloudflare)에서 한다.
-- **메일의 IP별 제한.** 이메일을 바꿔 가며 메일을 계속 보내지 못하게, 가입 확인 메일과 비밀번호 재설정 메일을 같은 IP로 각각 1시간에 10번까지 받는다(이메일별 제한과 따로 센다).
+- **메일의 IP별 제한.** 이메일을 바꿔 가며 메일을 계속 보내지 못하게, 가입 확인 메일과 비밀번호 재설정 메일을 같은 IP로 각각 1시간에 20번까지 그대로 받는다(이메일별 제한과 따로 센다).
   IP는 Next.js가 보낸 `X-Forwarded-For`에서 읽는다. IPv6는 한 사람이 주소를 바꿔 쓸 수 있어 앞 64비트가 같으면 같은 IP로 본다. 앞단의 경로별 제한은 Server Action을 다른 경로로 보내면 피할 수 있어 여기서 센다.
+- **넘으면 막지 않고 사람인지 확인한다.** 통신사망이나 회사에서는 여러 사람이 IP 하나를 같이 쓰므로, IP만 보고 막으면 남이 쓴 횟수 때문에 막힌다. 그래서 넘으면 429 `HUMAN_CHECK_REQUIRED`와
+  `humanCheckSiteKey`로 답하고, 화면이 Cloudflare Turnstile 위젯을 그린다. 다시 보낸 요청의 `humanCheckToken`을 Turnstile의 siteverify가 맞다고 하면 IP별 횟수를 세지 않고 보낸다. 이메일별 제한은 그대로다.
+  토큰은 5분 안에 한 번만 쓸 수 있어, 보낼 때마다 다시 확인한다. 토큰이 틀렸거나 siteverify가 답하지 않으면 토큰이 없는 요청과 같다.
+  키는 백엔드 설정에만 둔다(`TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`). 시크릿 키는 응답, 로그, 저장소에 넣지 않는다. 키가 없으면 IP별 제한도 `TOO_MANY_REQUESTS`로 답한다.
 - **로그인.** `login`, `signup`, `exchangeOAuthCode`는 성공하면 세 가지를 한다. (1) 세션 id를 바꾼다(세션 고정 공격 방지). (2) CSRF 토큰을
   새로 만든다. (3) `SecurityContext`를 세션에 저장한다. 응답 본문은 `AuthResponse { user }`이고, 세션과 CSRF 토큰은 `Set-Cookie`로 간다.
   `signup`은 가입과 동시에 로그인한다.
