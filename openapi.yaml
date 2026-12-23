@@ -31,11 +31,42 @@ tags:
     description: 주문 생성, 결제, 취소, 조회
 security: [ ]
 paths:
+  /api/v1/auth/signup/email:
+    post:
+      tags: [ auth ]
+      operationId: requestSignupEmail
+      summary: 가입 확인 메일 보내기
+      description: |
+        가입하려는 이메일로 `{프론트엔드 origin}/signup?token=...` 링크를 보낸다. 회원은 아직 만들지 않는다. 링크의 token은 10분 안에 한 번만 `signup`에 쓸 수 있다.
+        메일을 다시 받으려면 같은 요청을 다시 보낸다.
+      security: [ { xsrfToken: [ ] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignupEmailRequest' }
+      responses:
+        '202': { description: 메일을 보냈다 }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: 'code: EMAIL_TAKEN'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429':
+          description: 'code: TOO_MANY_REQUESTS. 같은 이메일로 메일을 너무 많이 요청했다'
+          headers:
+            Retry-After: { description: 다시 시도할 수 있을 때까지 남은 초, schema: { type: integer } }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /api/v1/auth/signup:
     post:
       tags: [ auth ]
       operationId: signup
       summary: 회원가입
+      description: 확인 메일의 token으로 가입한다. 회원의 이메일은 메일을 받은 주소다.
       security: [ { xsrfToken: [ ] } ]
       requestBody:
         required: true
@@ -48,10 +79,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AuthResponse' }
-        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '400':
+          description: 'code: VALIDATION_FAILED 또는 SIGNUP_TOKEN_INVALID. SIGNUP_TOKEN_INVALID면 메일을 다시 요청한다'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: 'code: EMAIL_TAKEN'
+          description: 'code: EMAIL_TAKEN. 메일을 보낸 뒤 같은 이메일로 먼저 가입했다'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -79,6 +114,13 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429':
+          description: 'code: TOO_MANY_REQUESTS. 같은 이메일로 로그인을 너무 많이 시도했다. 비밀번호가 맞아도 429다'
+          headers:
+            Retry-After: { description: 다시 시도할 수 있을 때까지 남은 초, schema: { type: integer } }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
   /api/v1/auth/logout:
     post:
       tags: [ auth ]
@@ -697,11 +739,16 @@ components:
         id: { type: string, format: uuid, examples: [ 01a05a43-fc00-7000-8300-000000000001 ] }
         email: { type: string, format: email }
         name: { type: string }
-    SignupRequest:
+    SignupEmailRequest:
       type: object
-      required: [ email, password, name ]
+      required: [ email ]
       properties:
         email: { type: string, format: email, minLength: 1, maxLength: 254 }
+    SignupRequest:
+      type: object
+      required: [ token, password, name ]
+      properties:
+        token: { type: string, maxLength: 100, description: 확인 메일 링크의 token }
         password: { type: string, minLength: 8, maxLength: 64 }
         name: { type: string, minLength: 1, maxLength: 30, pattern: '^(?![ \t\r\n]+$)[\s\S]*$', description: '공백(스페이스, 탭, 줄바꿈)만으로 된 값은 받지 않는다' }
     LoginRequest:
@@ -899,6 +946,7 @@ components:
         - UNSUPPORTED_REQUEST
         - INVALID_CREDENTIALS
         - EMAIL_TAKEN
+        - SIGNUP_TOKEN_INVALID
         - OUT_OF_STOCK
         - CART_EMPTY
         - CART_CHANGED
@@ -908,6 +956,7 @@ components:
         - ORDER_NOT_CANCELLABLE
         - IDEMPOTENCY_KEY_REUSED
         - OAUTH_CODE_INVALID
+        - TOO_MANY_REQUESTS
         - INTERNAL_ERROR
     FieldError:
       type: object
